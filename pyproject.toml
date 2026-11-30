@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rxnopt"
+version = "0.1.0"
+description = "Closed-loop Bayesian Optimization & Chemical Space Exploration for High-Throughput Organic Reaction Discovery"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "Reaction Optimization Team" }
+]
+keywords = [
+    "chemistry",
+    "cheminformatics",
+    "bayesian-optimization",
+    "high-throughput-experimentation",
+    "reaction-optimization",
+    "botorch",
+    "rdkit",
+]
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "scipy>=1.10",
+    "scikit-learn>=1.3",
+    "torch>=2.1",
+    "gpytorch>=1.11",
+    "botorch>=0.10",
+    "rdkit>=2023.9.1",
+    "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+    "matplotlib>=3.7",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
