@@ -33,7 +33,16 @@
 pip install -e ".[dev]"
 ```
 
-## Quickstart
+## Graphical Web Interface (No Coding Needed)
+
+Launch **RxnOpt Studio** in your browser to add SMILES with live 2D RDKit structure previews, inspect 24/48/96/384-well HTE plates, download `.xlsx` bench maps, and upload or type LC-MS yields across iterative Bayesian Optimization rounds:
+
+```bash
+rxnopt-ui
+```
+*(On macOS, you can also double-click `Launch_RxnOpt_Studio.command` directly in Finder.)*
+
+## Python API Quickstart
 
 ```python
 from rxnopt import (

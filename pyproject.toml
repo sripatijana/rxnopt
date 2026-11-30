@@ -31,7 +31,11 @@ dependencies = [
     "botorch>=0.10",
     "rdkit>=2023.9.1",
     "openpyxl>=3.1",
+    "flask>=2.3",
 ]
+
+[project.scripts]
+rxnopt-ui = "rxnopt.webapp.server:main"
 
 [project.optional-dependencies]
 dev = [
@@ -41,6 +45,9 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"rxnopt.webapp" = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
