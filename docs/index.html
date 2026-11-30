@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RxnOpt Studio — Closed-Loop Bayesian Optimization &amp; HTE</title>
+  <meta name="description" content="Browser-native Bayesian Optimization & High-Throughput Experimentation (HTE) studio for organic reaction discovery, powered by RDKit WebAssembly and Mixed Tanimoto-Matérn Gaussian Processes." />
+  <link rel="stylesheet" href="styles.css" />
+  <!-- RDKit C++ WebAssembly & SheetJS (.xlsx) -->
+  <script src="https://unpkg.com/@rdkit/rdkit/dist/RDKit_minimal.js"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">⚗️</div>
+        <div>
+          <div class="brand-title">RxnOpt Studio</div>
+          <div class="brand-sub">Bayesian HTE Optimizer</div>
+        </div>
+      </div>
+
+      <button id="btn-new-campaign" class="btn btn-primary btn-block">+ New Reaction Campaign</button>
+
+      <div class="sidebar-section-label">Saved Browser Campaigns</div>
+      <div id="campaign-list" class="campaign-list"></div>
+
+      <div class="sidebar-help">
+        <strong>100% Client-Side Privacy</strong>
+        <p style="margin:6px 0 8px;line-height:1.4">Runs locally in your browser via RDKit WebAssembly &amp; Cholesky GP—your proprietary SMILES never leave your device.</p>
+        <div style="display:flex;flex-direction:column;gap:5px;border-top:1px solid rgba(255,255,255,0.12);padding-top:8px">
+          <a href="https://sripatijana.github.io/useful-links.html" style="color:#93c5fd;text-decoration:none">&larr; Dr. Sripati Jana &middot; Tools</a>
+          <a href="https://github.com/sripatijana/rxnopt" target="_blank" rel="noopener" style="color:#93c5fd;text-decoration:none">Python / BoTorch Package &#8599;</a>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-panel">
+      <header class="topbar">
+        <div class="step-tabs">
+          <button class="step-tab active" data-tab="setup">
+            <span class="step-num">1</span> Reaction Space &amp; SMILES
+          </button>
+          <button class="step-tab" data-tab="plate" id="tab-btn-plate">
+            <span class="step-num">2</span> HTE Plate &amp; Enter Yields
+          </button>
+          <button class="step-tab" data-tab="analytics" id="tab-btn-analytics">
+            <span class="step-num">3</span> ML Insights &amp; Best Conditions
+          </button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span id="rdkit-status" class="campaign-badge" style="background:#f1f5f9;color:#475569">Loading RDKit WASM...</span>
+          <div id="active-campaign-badge" class="campaign-badge hidden"></div>
+        </div>
+      </header>
+
+      <div id="alert-banner" class="alert-banner hidden"></div>
+
+      <!-- TAB 1: REACTION SPACE & SMILES BUILDER -->
+      <section id="tab-setup" class="tab-content active">
+        <div class="card hero-card">
+          <div class="hero-row">
+            <div>
+              <h2>1. Design Your Chemical Reaction Space</h2>
+              <p class="muted">Enter catalysts, ligands, bases, and solvents via SMILES (live 2D structures &amp; Morgan fingerprints computed in-browser) alongside reaction conditions.</p>
+            </div>
+            <div class="template-picker">
+              <label for="template-select">Quick-Load Starter Template</label>
+              <select id="template-select" class="input"></select>
+            </div>
+          </div>
+
+          <div class="grid-3 mt-16">
+            <div>
+              <label>Campaign Name</label>
+              <input id="camp-name" type="text" class="input" placeholder="e.g. cn_coupling_screen" />
+            </div>
+            <div>
+              <label>Physical HTE Plate Format</label>
+              <select id="plate-format" class="input">
+                <option value="24">24-Well Plate (4 &times; 6: A01–D06)</option>
+                <option value="48">48-Well Plate (6 &times; 8: A01–F08)</option>
+                <option value="96">96-Well Plate (8 &times; 12: A01–H12)</option>
+                <option value="384">384-Well Plate (16 &times; 24: A01–P24)</option>
+              </select>
+            </div>
+            <div>
+              <label>Reactions per Iteration (Batch Size)</label>
+              <input id="batch-size" type="number" min="2" max="384" value="12" class="input" />
+            </div>
+          </div>
+        </div>
+
+        <div class="section-header">
+          <h3>Reaction Parameters (Reagents &amp; Conditions)</h3>
+          <div class="btn-group">
+            <button id="btn-add-chem-param" class="btn btn-secondary">+ Add Chemical Parameter (SMILES)</button>
+            <button id="btn-add-num-param" class="btn btn-secondary">+ Add Numerical Condition (Temp, Equiv, etc.)</button>
+          </div>
+        </div>
+
+        <div id="parameters-container" class="parameters-container"></div>
+
+        <div class="card mt-20">
+          <div class="section-header">
+            <div>
+              <h3>Optimization Targets (Objectives)</h3>
+              <p class="muted">Optimize single Yield (%) or simultaneously optimize Yield + Selectivity / ee (Multi-Objective Pareto BO).</p>
+            </div>
+            <button id="btn-add-objective" class="btn btn-secondary">+ Add Second Target (e.g. Selectivity / ee)</button>
+          </div>
+          <div id="objectives-container" class="objectives-container"></div>
+        </div>
+
+        <div class="footer-cta">
+          <button id="btn-build-campaign" class="btn btn-primary btn-lg">
+            Generate Round 1 HTE Plate &rarr;
+          </button>
+        </div>
+      </section>
+
+      <!-- TAB 2: HTE WELL PLATE & YIELD ENTRY -->
+      <section id="tab-plate" class="tab-content hidden">
+        <div id="no-campaign-placeholder" class="card empty-state">
+          <h3>No Active Campaign Selected</h3>
+          <p class="muted">Build a reaction space in Step 1 or select a saved campaign from the sidebar.</p>
+        </div>
+
+        <div id="plate-workspace" class="hidden">
+          <div class="card plate-header-card">
+            <div class="plate-header-left">
+              <div class="round-pill" id="plate-round-pill">Round 1</div>
+              <div>
+                <h2 id="plate-title">HTE Plate Ready to Run</h2>
+                <p id="plate-subtitle" class="muted"></p>
+              </div>
+            </div>
+            <div class="btn-group">
+              <button id="btn-download-xlsx" class="btn btn-secondary">
+                &#11015; Download Excel Plate (.xlsx)
+              </button>
+              <button id="btn-demo-fill" class="btn btn-ghost" title="Fill realistic test yields to try out the ML loop">
+                &#9889; Auto-Fill Demo Yields
+              </button>
+            </div>
+          </div>
+
+          <div id="convergence-banner" class="convergence-banner hidden">
+            &#127881; <strong>Optimization Target Achieved!</strong> At least one experimental reaction has satisfied all target thresholds. Check Step 3 for your top conditions!
+          </div>
+
+          <div class="plate-split">
+            <div class="card">
+              <h3>2D Bench / Glovebox Well Plate Map <span class="muted-small">(Click any active well to inspect structures)</span></h3>
+              <div id="well-grid-container" class="well-grid-wrap"></div>
+            </div>
+
+            <div class="card inspector-card">
+              <h3>Selected Well Inspector</h3>
+              <div id="well-inspector" class="well-inspector">
+                <p class="muted">Click an active well on the plate map to view its 2D chemical structures and GP model predictions.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="card mt-20">
+            <div class="section-header">
+              <div>
+                <h3>Enter Experimental Yields (LC-MS / HPLC / NMR)</h3>
+                <p class="muted">Type measured values directly below (leave failed wells blank), <strong>or</strong> upload your completed Excel/CSV sheet.</p>
+              </div>
+              <div class="upload-box">
+                <label class="btn btn-secondary upload-label">
+                  &#128194; Upload Completed Excel/CSV
+                  <input id="file-upload-plate" type="file" accept=".xlsx,.xls,.csv" hidden />
+                </label>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table id="pending-plate-table" class="data-table"></table>
+            </div>
+
+            <div class="footer-cta">
+              <button id="btn-submit-yields" class="btn btn-primary btn-lg">
+                Train Bayesian Model &amp; Predict Next Round &rarr;
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: ANALYTICS, TOP REACTIONS & PARAMETER IMPORTANCE -->
+      <section id="tab-analytics" class="tab-content hidden">
+        <div id="analytics-empty" class="card empty-state">
+          <h3>No Experimental Results Recorded Yet</h3>
+          <p class="muted">Once you submit Round 1 yields in Step 2, optimization curves, top reactions, and ML parameter importance appear here.</p>
+        </div>
+
+        <div id="analytics-workspace" class="hidden">
+          <div class="kpi-grid" id="kpi-grid"></div>
+
+          <div class="plate-split mt-20">
+            <div class="card">
+              <h3>Round-by-Round Optimization Progress</h3>
+              <div id="progress-chart" class="chart-box"></div>
+              <div class="table-scroll mt-12">
+                <table id="round-summary-table" class="data-table"></table>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3>ML Parameter Sensitivity (Importance)</h3>
+              <p class="muted-small">Relative influence of each reaction parameter learned by the Gaussian Process surrogate.</p>
+              <div id="importance-bars" class="importance-bars mt-16"></div>
+            </div>
+          </div>
+
+          <div class="card mt-20">
+            <h3>Top Discovered Reaction Conditions</h3>
+            <div class="table-scroll">
+              <table id="best-experiments-table" class="data-table"></table>
+            </div>
+          </div>
+
+          <div class="card mt-20">
+            <h3>Complete Experimental History</h3>
+            <div class="table-scroll">
+              <table id="history-table" class="data-table"></table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="loading-overlay" class="loading-overlay hidden">
+    <div class="spinner"></div>
+    <div id="loading-text">Fitting Gaussian Process &amp; computing batch acquisition...</div>
+  </div>
+
+  <script src="bo_engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

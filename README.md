@@ -1,6 +1,8 @@
 # `rxnopt` — Closed-Loop Bayesian Optimization for High-Throughput Organic Reaction Discovery
 
-`rxnopt` is a modular Python package for **chemical space exploration** and **closed-loop Bayesian Optimization (BO)** coupled with **High-Throughput Experimentation (HTE)** (24-, 48-, 96-, and 384-well plates).
+**[Launch Live Web App (RxnOpt Studio — No Installation Required) →](https://sripatijana.github.io/rxnopt/)**
+
+`rxnopt` is a modular Python package and browser-native studio for **chemical space exploration** and **closed-loop Bayesian Optimization (BO)** coupled with **High-Throughput Experimentation (HTE)** (24-, 48-, 96-, and 384-well plates).
 
 ## Workflow Overview
 
