@@ -635,3 +635,52 @@ label {
 .hidden {
   display: none !important;
 }
+
+/* Responsive layout for narrow side panes & tablets */
+@media (max-width: 980px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    padding: 14px 16px;
+  }
+
+  .sidebar-help {
+    display: none;
+  }
+
+  .campaign-list {
+    flex-direction: row;
+    flex-wrap: wrap;
+    max-height: 110px;
+  }
+
+  .main-panel {
+    padding: 16px;
+  }
+
+  .topbar,
+  .hero-row,
+  .section-header,
+  .plate-header-card,
+  .param-top-bar,
+  .param-top-fields {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .step-tabs {
+    flex-wrap: wrap;
+  }
+
+  .grid-3,
+  .plate-split,
+  .kpi-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .obj-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
