@@ -21,20 +21,31 @@ def test_webapp_end_to_end_campaign_flow(tmp_path):
     assert "time_h" in presets_json["numerical_condition_presets"]
     assert "concentration_m" in presets_json["numerical_condition_presets"]
 
-    # 2. Live RDKit 2D SVG + Molecular Weight rendering
+    # 2. Live RDKit 2D SVG + Molecular Weight + MolBlock rendering (for 2D Sketcher)
     r_svg = client.get("/api/mol_svg?smiles=c1ccccc1")
     assert r_svg.status_code == 200
     svg_payload = r_svg.get_json()
     assert svg_payload["valid"] is True
     assert "<svg" in svg_payload["svg"]
     assert abs(svg_payload["mw"] - 78.11) < 0.05
+    assert "V2000" in svg_payload["molblock"]
 
     r_bad = client.get("/api/mol_svg?smiles=NOT_SMILES")
     assert r_bad.get_json()["valid"] is False
 
-    # 3. Create campaign with substrates (equiv), multi-value catalyst mol%, time_h & concentration_m
+    # 3. Create campaign with substrates, multi-value catalyst mol%, boiling guard & exclusion rule
     spec = presets_json["starter_templates"]["asymmetric_catalysis"]
     spec["batch_size"] = 6
+    spec["boiling_guard_mode"] = "exclude_reflux"  # MTBE (bp 55 °C) excluded at >= 61 °C!
+    spec["constraints"] = [
+        {
+            "clauses": [
+                {"param": "base", "op": "=", "value": "DBU"},
+                {"param": "solvent", "op": "=", "value": "Toluene"},
+            ],
+            "reason": "Exclude DBU + Toluene test rule",
+        }
+    ]
     r_create = client.post("/api/campaigns", json=spec)
     assert r_create.status_code == 200
     camp_state = r_create.get_json()
@@ -42,11 +53,21 @@ def test_webapp_end_to_end_campaign_flow(tmp_path):
     assert camp_state["next_round"] == 1
     assert len(camp_state["pending_plate"]) == 6
 
+    # Verify exclusion rules & boiling-point guard were enforced on suggested wells
+    for well in camp_state["pending_plate"]:
+        assert not (well["base"] == "DBU" and well["solvent"] == "Toluene")
+        if well["solvent"] == "MTBE":
+            assert float(well["temperature_c"]) <= 60.0
+
     # Verify auto-expanded catalyst mol% parameter ("5.0, 10.0" -> chiral_catalyst_mol_pct)
     eff_names = [p["name"] for p in camp_state["effective_parameters"]]
     assert "chiral_catalyst_mol_pct" in eff_names
     assert "time_h" in eff_names
     assert "concentration_m" in eff_names
+
+    # Verify Stock Master-Mix Plan (+15% overage) & Pipetting Map
+    assert len(camp_state["stock_plan"]["stockSolutions"]) >= 4
+    assert len(camp_state["stock_plan"]["wellPipetting"]) == 6
 
     # Verify per-well solvent volume (µL) = (0.10 mmol / concentration_m) * 1000
     for well in camp_state["pending_plate"]:
@@ -61,13 +82,18 @@ def test_webapp_end_to_end_campaign_flow(tmp_path):
     assert any("Benzaldehyde" in item["reagent"] and item["mass_mg"] > 0 for item in first_recipe)
     assert any(item["category"] == "Solvent" and item["volume_uL"] > 0 for item in first_recipe)
 
-    # 4. Download 4-sheet Excel plate (.xlsx)
+    # 4. Download 6-sheet Excel plate (.xlsx) including stock_master_mixes & pipetting_checklist
     r_dl = client.get(f"/api/campaigns/{slug}/download_plate/1")
     assert r_dl.status_code == 200
     xl = pd.ExcelFile(io.BytesIO(r_dl.data))
-    assert {"well_list", "visual_plate_map", "bench_weighing_sheet", "reagent_summary"}.issubset(
-        set(xl.sheet_names)
-    )
+    assert {
+        "well_list",
+        "visual_plate_map",
+        "bench_weighing_sheet",
+        "stock_master_mixes",
+        "pipetting_checklist",
+        "reagent_summary",
+    }.issubset(set(xl.sheet_names))
 
     # 5. Submit Round 1 yields + ee via web table -> triggers BoTorch GP & Round 2 plate
     rows = camp_state["pending_plate"]

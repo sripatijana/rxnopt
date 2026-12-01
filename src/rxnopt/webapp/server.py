@@ -28,10 +28,13 @@ from rxnopt import (
     StockDispenseSpec,
 )
 from rxnopt.hte.plate_io import PLATE_DIMENSIONS, build_visual_grid
+from rxnopt.space.constraints import CustomPredicateConstraint
 from rxnopt.webapp.presets import (
+    BUILT_IN_NAME_LOOKUP,
     CHEMICAL_ROLES,
     NUMERICAL_CONDITION_PRESETS,
     REAGENT_PRESETS,
+    SOLVENT_BOILING_POINTS_C,
     STARTER_TEMPLATES,
     SUBSTRATE_ROLES,
 )
@@ -106,15 +109,20 @@ def get_effective_parameters(spec: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 @lru_cache(maxsize=512)
-def render_smiles_svg(smiles: str, width: int = 180, height: int = 120) -> tuple[bool, str, float | None]:
-    """Render a 2D chemical structure SVG + exact molecular weight via RDKit."""
+def render_smiles_svg(
+    smiles: str, width: int = 180, height: int = 120
+) -> tuple[bool, str, float | None, str, str]:
+    """Render a 2D chemical structure SVG + exact MW + MolBlock + canonical SMILES via RDKit."""
     s = (smiles or "").strip()
     if not s:
-        return False, "", None
+        return False, "", None, "", ""
     mol = Chem.MolFromSmiles(s)
     if mol is None:
-        return False, "", None
+        return False, "", None, "", ""
     mw = round(float(Descriptors.MolWt(mol)), 2)
+    can_smi = Chem.MolToSmiles(mol, isomericSmiles=True)
+    rdMolDraw2D.PrepareMolForDrawing(mol)
+    molblock = Chem.MolToMolBlock(mol)
     drawer = rdMolDraw2D.MolDraw2DSVG(width, height)
     opts = drawer.drawOptions()
     opts.bondLineWidth = 1.8
@@ -122,7 +130,192 @@ def render_smiles_svg(smiles: str, width: int = 180, height: int = 120) -> tuple
     opts.clearBackground = False
     rdMolDraw2D.PrepareAndDrawMolecule(drawer, mol)
     drawer.FinishDrawing()
-    return True, drawer.GetDrawingText(), mw
+    return True, drawer.GetDrawingText(), mw, molblock, can_smi
+
+
+def _evaluate_clause(row_val: Any, op: str, target_val: Any) -> bool:
+    try:
+        nr = float(row_val)
+        nt = float(str(target_val).strip())
+        both_num = np.isfinite(nr) and np.isfinite(nt)
+    except Exception:
+        nr, nt, both_num = 0.0, 0.0, False
+    if op == "=":
+        return abs(nr - nt) < 1e-9 if both_num else str(row_val) == str(target_val)
+    if op == "!=":
+        return abs(nr - nt) >= 1e-9 if both_num else str(row_val) != str(target_val)
+    if op == ">=":
+        return both_num and nr >= nt
+    if op == "<=":
+        return both_num and nr <= nt
+    if op == ">":
+        return both_num and nr > nt
+    if op == "<":
+        return both_num and nr < nt
+    return False
+
+
+def build_space_constraints(spec: dict[str, Any], eff_params: list[dict[str, Any]]) -> list[CustomPredicateConstraint]:
+    """Build custom exclusion rules + solvent boiling-point guardrails for ReactionSpace."""
+    out: list[CustomPredicateConstraint] = []
+    for rule in spec.get("constraints", []) or []:
+        clauses = [
+            c
+            for c in (rule.get("clauses") or [])
+            if c.get("param") and str(c.get("value", "")).strip() != ""
+        ]
+        if clauses:
+            def _make_pred(cls_list: list[dict[str, Any]]):
+                def _pred(cand: Any) -> bool:
+                    # Return False if ALL forbidden clauses match simultaneously
+                    all_match = all(
+                        c["param"] in cand and _evaluate_clause(cand[c["param"]], c.get("op", "="), c["value"])
+                        for c in cls_list
+                    )
+                    return not all_match
+                return _pred
+
+            out.append(
+                CustomPredicateConstraint(
+                    predicate=_make_pred(clauses),
+                    description=str(rule.get("reason", "Custom exclusion rule")),
+                )
+            )
+
+    bp_mode = str(spec.get("boiling_guard_mode", "warn_only"))
+    solv_p = next((p["name"] for p in eff_params if p.get("kind") == "chemical" and p.get("role") == "solvent"), None)
+    temp_p = next(
+        (p["name"] for p in eff_params if p.get("kind") == "numerical" and str(p["name"]).lower().startswith("temp")),
+        None,
+    )
+    def_temp = float(spec.get("default_temperature_c") or 60.0)
+    if solv_p and bp_mode in ("exclude_reflux", "exclude_sealed", "sealed_vial"):
+        margin = 5.0 if bp_mode == "exclude_reflux" else 45.0
+
+        def _bp_pred(cand: Any) -> bool:
+            s_name = str(cand.get(solv_p, "")).strip().lower()
+            bp = SOLVENT_BOILING_POINTS_C.get(s_name)
+            if bp is None:
+                return True
+            t_val = float(cand[temp_p]) if (temp_p and temp_p in cand) else def_temp
+            return t_val <= (bp + margin)
+
+        out.append(CustomPredicateConstraint(predicate=_bp_pred, description=f"Boiling-point guard ({bp_mode})"))
+    return out
+
+
+def compute_stock_master_mix_plan(
+    plate_df: pd.DataFrame,
+    spec: dict[str, Any],
+    overage_pct: float = 15.0,
+    target_dispense_ul: float = 50.0,
+) -> dict[str, Any]:
+    """Compute concentrated stock solutions (+ dead-volume overage) & per-well pipetting map."""
+    if plate_df is None or plate_df.empty:
+        return {"overagePct": overage_pct, "targetDispenseUl": target_dispense_ul, "stockSolutions": [], "wellPipetting": []}
+
+    overage_factor = 1.0 + max(0.0, float(overage_pct)) / 100.0
+    min_well_ul = float(plate_df["solvent_volume_uL"].min()) if "solvent_volume_uL" in plate_df.columns else 500.0
+    non_solv_cnt = len(spec.get("substrates", []) or []) + sum(
+        1 for p in (spec.get("parameters", []) or []) if p.get("kind") == "chemical" and p.get("role") != "solvent"
+    )
+    safe_ul = max(10.0, min(float(target_dispense_ul), np.floor((min_well_ul * 0.8) / max(non_solv_cnt, 1))))
+
+    recipes = compute_well_recipes(plate_df, spec)
+    groups: dict[str, dict[str, Any]] = {}
+    for (_, w_row), rec in zip(plate_df.iterrows(), recipes):
+        w_id = str(w_row.get("well_id", ""))
+        for it in rec:
+            if it["category"] == "Solvent":
+                continue
+            key = f"{it['parameter']}||{it['reagent']}"
+            if key not in groups:
+                groups[key] = {
+                    "parameter": it["parameter"],
+                    "reagent": it["reagent"],
+                    "mw": it["mw"],
+                    "usages": [],
+                }
+            groups[key]["usages"].append(
+                {"well_id": w_id, "mmol": float(it["mmol"] or 0.0), "explicit_ul": it["volume_uL"]}
+            )
+
+    stock_solutions: list[dict[str, Any]] = []
+    disp_lookup: dict[str, float] = {}
+    sid_lookup: dict[str, str] = {}
+    counter = 1
+    for key, grp in groups.items():
+        min_mmol = min(u["mmol"] for u in grp["usages"])
+        if min_mmol <= 0:
+            continue
+        s_id = f"S{counter:02d}"
+        counter += 1
+        sid_lookup[key] = s_id
+        first_exp = grp["usages"][0]["explicit_ul"]
+        base_ul = float(first_exp) if (first_exp is not None and float(first_exp) > 0) else safe_ul
+        stock_m = min_mmol / (base_ul / 1000.0)
+        sum_ul = 0.0
+        w_disps = []
+        for u in grp["usages"]:
+            d_ul = round((u["mmol"] / stock_m) * 1000.0, 1)
+            sum_ul += d_ul
+            disp_lookup[f"{u['well_id']}||{key}"] = d_ul
+            w_disps.append((u["well_id"], d_ul))
+        prep_ul = sum_ul * overage_factor
+        prep_ml = prep_ul / 1000.0
+        tot_mmol = stock_m * prep_ml
+        weigh_mg = round(tot_mmol * float(grp["mw"]), 2) if grp["mw"] is not None else None
+        uniq_d = {d for _, d in w_disps}
+        disp_str = f"{w_disps[0][1]} µL" if len(uniq_d) == 1 else ", ".join(f"{w}:{d}µL" for w, d in w_disps)
+        stock_solutions.append(
+            {
+                "stock_id": s_id,
+                "parameter": grp["parameter"],
+                "reagent": grp["reagent"],
+                "well_count": len(w_disps),
+                "wells_list": ", ".join(w for w, _ in w_disps),
+                "dispense_per_well_uL": disp_str,
+                "stock_molarity_m": round(stock_m, 4),
+                "prepare_volume_uL": round(prep_ul, 1),
+                "prepare_volume_mL": round(prep_ml, 3),
+                "weigh_mass_mg": weigh_mg,
+                "mw_g_mol": grp["mw"],
+            }
+        )
+
+    well_pipetting: list[dict[str, Any]] = []
+    for (_, w_row), rec in zip(plate_df.iterrows(), recipes):
+        w_id = str(w_row.get("well_id", ""))
+        stock_sum = 0.0
+        aliquots = []
+        solv_name = "Neat/Buffer"
+        for it in rec:
+            if it["category"] == "Solvent":
+                solv_name = it["reagent"]
+                continue
+            key = f"{it['parameter']}||{it['reagent']}"
+            d_ul = disp_lookup.get(f"{w_id}||{key}", 0.0)
+            s_id = sid_lookup.get(key, "")
+            stock_sum += d_ul
+            aliquots.append(f"{s_id} {it['reagent']}: {d_ul} µL")
+        tot_ul = float(w_row.get("solvent_volume_uL") or 500.0)
+        well_pipetting.append(
+            {
+                "well_id": w_id,
+                "solvent": solv_name,
+                "stock_aliquots": " + ".join(aliquots),
+                "total_stock_uL": round(stock_sum, 1),
+                "neat_makeup_solvent_uL": round(max(0.0, tot_ul - stock_sum), 1),
+                "final_well_volume_uL": round(tot_ul, 1),
+            }
+        )
+
+    return {
+        "overagePct": overage_pct,
+        "targetDispenseUl": safe_ul,
+        "stockSolutions": stock_solutions,
+        "wellPipetting": well_pipetting,
+    }
 
 
 @lru_cache(maxsize=512)
@@ -205,6 +398,21 @@ def enrich_plate_dataframe(plate_df: pd.DataFrame, spec: dict[str, Any]) -> pd.D
 
     df["solvent_volume_uL"] = np.round(solv_ul, 1)
     df["solvent_volume_mL"] = np.round(solv_ul / 1000.0, 3)
+
+    # Flag superheated solvents with bp_warning when T > bp + 3 °C
+    solv_p = next((p["name"] for p in eff_params if p.get("kind") == "chemical" and p.get("role") == "solvent"), None)
+    if solv_p and solv_p in df.columns and "temperature_c" in df.columns and spec.get("boiling_guard_mode") != "off":
+        warns = []
+        for _, r in df.iterrows():
+            sn = str(r[solv_p]).strip()
+            bp = SOLVENT_BOILING_POINTS_C.get(sn.lower())
+            tc = float(r["temperature_c"]) if pd.notna(r["temperature_c"]) else None
+            if bp is not None and tc is not None and tc > bp + 3.0:
+                warns.append(f"{sn} bp {bp:g} °C < {tc:g} °C (use sealed cap)")
+            else:
+                warns.append(None)
+        if any(warns):
+            df["bp_warning"] = warns
 
     # Stock solution liquid dispense volumes (µL) if stock_molarity_m is specified
     disp_total = np.zeros(len(df), dtype=np.float64)
@@ -395,6 +603,14 @@ def export_enriched_plate_xlsx(
             grid.to_excel(writer, sheet_name=sheet)
         if not weigh_df.empty:
             weigh_df.to_excel(writer, sheet_name="bench_weighing_sheet", index=False)
+        stock_plan = compute_stock_master_mix_plan(plate_df, spec)
+        if stock_plan["stockSolutions"]:
+            pd.DataFrame(stock_plan["stockSolutions"]).to_excel(
+                writer, sheet_name="stock_master_mixes", index=False
+            )
+            pd.DataFrame(stock_plan["wellPipetting"]).to_excel(
+                writer, sheet_name="pipetting_checklist", index=False
+            )
         if summary_rows:
             pd.DataFrame(summary_rows).to_excel(writer, sheet_name="reagent_summary", index=False)
     return filepath
@@ -518,7 +734,8 @@ class CampaignWorkspaceStore:
                 )
             )
 
-        space = ReactionSpace(parameters=params)
+        constraints_list = build_space_constraints(spec, eff_params)
+        space = ReactionSpace(parameters=params, constraints=constraints_list)
         return ReactionCampaign(
             space=space,
             objectives=objectives,
@@ -657,6 +874,7 @@ class CampaignWorkspaceStore:
             "smiles_index": smiles_index,
             "pending_plate": _clean_json_records(pending_df),
             "well_recipes": compute_well_recipes(pending_df, spec),
+            "stock_plan": compute_stock_master_mix_plan(pending_df, spec),
             "download_url": f"/api/campaigns/{slug}/download_plate/{next_round}",
             "history": _clean_json_records(camp.history),
             "round_summary": _clean_json_records(camp.round_summary()),
@@ -687,6 +905,8 @@ def create_app(storage_dir: str | Path | None = None) -> Flask:
                 "chemical_roles": CHEMICAL_ROLES,
                 "substrate_roles": SUBSTRATE_ROLES,
                 "numerical_condition_presets": NUMERICAL_CONDITION_PRESETS,
+                "solvent_boiling_points_c": SOLVENT_BOILING_POINTS_C,
+                "built_in_name_lookup": BUILT_IN_NAME_LOOKUP,
                 "reagent_presets": REAGENT_PRESETS,
                 "starter_templates": STARTER_TEMPLATES,
             }
@@ -697,8 +917,17 @@ def create_app(storage_dir: str | Path | None = None) -> Flask:
         smiles = request.args.get("smiles", "")
         width = int(request.args.get("w", 180))
         height = int(request.args.get("h", 120))
-        ok, svg, mw = render_smiles_svg(smiles, width=width, height=height)
-        return jsonify({"valid": ok, "svg": svg, "mw": mw, "smiles": smiles})
+        ok, svg, mw, molblock, can_smi = render_smiles_svg(smiles, width=width, height=height)
+        return jsonify(
+            {
+                "valid": ok,
+                "svg": svg,
+                "mw": mw,
+                "molblock": molblock,
+                "canonical_smiles": can_smi,
+                "smiles": smiles,
+            }
+        )
 
     @app.get("/api/campaigns")
     def list_campaigns() -> Response:

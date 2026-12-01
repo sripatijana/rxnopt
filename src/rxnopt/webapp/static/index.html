@@ -5,6 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RxnOpt Studio — Bayesian Optimization &amp; HTE</title>
   <link rel="stylesheet" href="/static/styles.css" />
+  <script>
+    window.jsmeOnLoad = function () {
+      window.__jsmeReady = true;
+    };
+  </script>
+  <script src="https://jsme-editor.github.io/dist/jsme/jsme.nocache.js" async></script>
 </head>
 <body>
   <div class="app-shell">
@@ -152,13 +158,43 @@
 
         <div id="parameters-container" class="parameters-container"></div>
 
+        <!-- SAFETY, BOILING POINT GUARDRAILS & EXCLUSION CONSTRAINTS -->
+        <div class="card mt-20">
+          <div class="section-header">
+            <div>
+              <h3>Safety, Solvent Boiling-Point Guardrails &amp; Incompatibility Rules</h3>
+              <p class="muted">Prevent unsafe or unphysical HTE wells (e.g., superheated low-bp solvents or incompatible base + solvent pairs) before generating plates.</p>
+            </div>
+            <button id="btn-add-constraint" class="btn btn-secondary">+ Add Incompatibility Rule</button>
+          </div>
+
+          <div class="scale-bar">
+            <div class="grid-3" style="align-items:end">
+              <div style="grid-column: span 2">
+                <label>Solvent Boiling-Point Protection Mode</label>
+                <select id="bp-guard-mode" class="input">
+                  <option value="warn_only">Warn Only — Allow superheated solvents (for sealed HTE vials) &amp; show ⚠️ bp badge</option>
+                  <option value="exclude_sealed">Sealed Pressure Vial — Auto-exclude extreme superheating (Temp &gt; Solvent bp + 45 &deg;C)</option>
+                  <option value="exclude_reflux">Open / Standard Vial — Auto-exclude whenever Temp &gt; Solvent bp + 5 &deg;C</option>
+                  <option value="off">Off — No boiling-point checks</option>
+                </select>
+              </div>
+              <div>
+                <div id="space-feasibility-badge" class="calc-pill-blue" style="padding:8px 12px;width:100%;text-align:center">Feasible space ready</div>
+              </div>
+            </div>
+          </div>
+
+          <div id="constraints-container" class="constraints-container mt-12"></div>
+        </div>
+
         <div class="card mt-20">
           <div class="section-header">
             <div>
               <h3>Optimization Targets (Objectives)</h3>
-              <p class="muted">Optimize single yield or simultaneously optimize Yield + Selectivity / % ee (Multi-Objective Pareto BO).</p>
+              <p class="muted">Optimize single yield or simultaneously optimize Yield + Selectivity / % ee / Eyring &Delta;&Delta;G&Dagger; (Multi-Objective Pareto BO).</p>
             </div>
-            <button id="btn-add-objective" class="btn btn-secondary">+ Add Second Target (e.g. % ee / Selectivity)</button>
+            <button id="btn-add-objective" class="btn btn-secondary">+ Add Second Target (e.g. % ee / &Delta;&Delta;G&Dagger;)</button>
           </div>
           <div id="objectives-container" class="objectives-container"></div>
         </div>
@@ -214,17 +250,79 @@
             </div>
           </div>
 
+          <!-- STOCK-SOLUTION & MASTER-MIX PIPETTING PLANNER -->
+          <div class="card mt-20">
+            <div class="section-header">
+              <div>
+                <h3>HTE Stock-Solution &amp; Master-Mix Pipetting Planner</h3>
+                <p class="muted">Avoid micro-weighing &lt;1 mg per vial: prepare concentrated stock solutions with dead-volume overage and pipette exact µL aliquots across wells.</p>
+              </div>
+              <div class="btn-group">
+                <button id="btn-toggle-stock-plan" class="btn btn-secondary">Show / Hide Pipetting Protocol</button>
+                <button id="btn-print-stock-plan" class="btn btn-ghost">&#128424; Print Glovebox / Bench Checklist</button>
+              </div>
+            </div>
+
+            <div id="stock-planner-body">
+              <div class="scale-bar mb-12">
+                <div class="grid-3" style="align-items:end">
+                  <div>
+                    <label>Dead-Volume Overage (%)</label>
+                    <input id="stock-overage-pct" type="number" min="0" max="100" step="5" value="15" class="input" />
+                  </div>
+                  <div>
+                    <label>Target Stock Aliquot per Well (&mu;L)</label>
+                    <input id="stock-dispense-ul" type="number" min="10" max="500" step="5" value="50" class="input" />
+                  </div>
+                  <div>
+                    <div class="muted-small" style="line-height:1.45">Automatically scales stock molarity (`M`) so all reagent aliquots fit inside each well's total solvent volume, and calculates exact neat makeup solvent (`µL`).</div>
+                  </div>
+                </div>
+              </div>
+
+              <h4 style="margin:12px 0 6px;font-size:13.5px">1. Stock Vials to Weigh &amp; Prepare (Includes Dead-Volume Overage)</h4>
+              <div class="table-scroll">
+                <table id="stock-vials-table" class="data-table"></table>
+              </div>
+
+              <h4 style="margin:14px 0 6px;font-size:13.5px">2. Well-by-Well Stock Pipetting &amp; Neat Makeup Solvent Map</h4>
+              <div class="table-scroll">
+                <table id="stock-pipetting-table" class="data-table"></table>
+              </div>
+            </div>
+          </div>
+
           <div class="card mt-20">
             <div class="section-header">
               <div>
                 <h3>Enter Experimental Yields / % ee (LC-MS / HPLC / NMR)</h3>
-                <p class="muted">Type measured values directly below (leave failed wells blank), <strong>or</strong> upload your completed Excel sheet.</p>
+                <p class="muted">Type measured values directly, use the built-in <strong>Raw LC-MS / Chiral HPLC Peak Converter</strong>, or upload your completed Excel sheet.</p>
               </div>
-              <div class="upload-box">
+              <div class="btn-group">
+                <button id="btn-toggle-peak-calc" class="btn btn-ghost">&#129518; Raw LC-MS &amp; Chiral HPLC Peak Converter</button>
                 <label class="btn btn-secondary upload-label">
                   &#128194; Upload Completed Excel/CSV
                   <input id="file-upload-plate" type="file" accept=".xlsx,.xls,.csv" hidden />
                 </label>
+              </div>
+            </div>
+
+            <div id="peak-calc-toolbar" class="scale-bar hidden" style="margin-bottom:14px">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+                <div>
+                  <strong>Analytical Peak-Area Auto-Converter Active</strong>
+                  <div class="muted-small">Enter raw LC-MS `Prod Area` &amp; `IS Area` to auto-compute `% Yield`, and Chiral HPLC `Major` &amp; `Minor` areas (or `96:4` er) to auto-compute `% ee` &amp; Eyring `&Delta;&Delta;G&Dagger; (kcal/mol)` at each well's exact temperature!</div>
+                </div>
+                <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap">
+                  <div style="width:140px">
+                    <label>IS Equiv (vs. 1.0 eq)</label>
+                    <input id="calc-is-equiv" type="number" step="0.05" value="0.25" class="input" />
+                  </div>
+                  <div style="width:155px">
+                    <label>Response Factor (RF)</label>
+                    <input id="calc-rf" type="number" step="0.01" value="1.00" class="input" />
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -285,11 +383,41 @@
     </main>
   </div>
 
+  <!-- 2D MOLECULAR SKETCHER & NAME/CAS RESOLVER MODAL -->
+  <div id="sketcher-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="sketcher-title" style="margin:0">Draw Molecule or Lookup by Name / CAS</h3>
+          <p class="muted-small" style="margin:2px 0 0">Sketch structure directly (with wedges/hashes, rings &amp; heteroatoms) or search by chemical name / CAS number.</p>
+        </div>
+        <button id="btn-close-sketcher" class="btn-danger-sm">&times; Close</button>
+      </div>
+
+      <div class="sketcher-lookup-bar">
+        <input id="sketcher-name-query" type="text" class="input" placeholder="Search chemical name, ligand, or CAS (e.g. 4-fluorobenzaldehyde, RuPhos, 100-52-7)..." />
+        <button id="btn-sketcher-lookup" class="btn btn-secondary">&#128269; Lookup Structure</button>
+      </div>
+
+      <div id="jsme-container" class="jsme-box"></div>
+
+      <div class="sketcher-smiles-bar">
+        <div style="flex:1">
+          <label>Live SMILES String</label>
+          <input id="sketcher-smiles-input" type="text" class="input" placeholder="SMILES appears here..." />
+        </div>
+        <button id="btn-load-smiles-into-sketcher" class="btn btn-secondary">Load SMILES &uarr;</button>
+        <button id="btn-apply-sketcher" class="btn btn-primary">Use This Molecule &rarr;</button>
+      </div>
+    </div>
+  </div>
+
   <div id="loading-overlay" class="loading-overlay hidden">
     <div class="spinner"></div>
     <div id="loading-text">Fitting BoTorch Gaussian Process &amp; computing batch acquisition...</div>
   </div>
 
+  <script src="/static/bo_engine.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

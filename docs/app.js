@@ -7,6 +7,11 @@ const uiState = {
   campaigns: {},
   activeSlug: null,
   selectedWellIndex: 0,
+  showPeakCalc: false,
+  showStockPlan: true,
+  peakEntries: {}, // `${rIdx}` -> { prodArea, isArea, majPeak, minPeak, summary }
+  jsmeInstance: null,
+  sketcherCallback: null,
 };
 
 function slugify(s) {
@@ -71,6 +76,74 @@ function switchTab(tabName) {
   });
 }
 
+// --- 2D Molecular Sketcher Modal (JSME) & Name/CAS Lookup ---
+function ensureJsmeInitialized() {
+  if (uiState.jsmeInstance) return uiState.jsmeInstance;
+  if (typeof window.JSApplet !== "undefined" && window.JSApplet.JSME) {
+    uiState.jsmeInstance = new window.JSApplet.JSME("jsme-container", "100%", "385px", {
+      options: "query,hydrogens,stereo,autoez",
+    });
+    uiState.jsmeInstance.setCallBack("AfterStructureModified", () => {
+      try {
+        const rawSmi = uiState.jsmeInstance.smiles();
+        if (rawSmi) {
+          document.getElementById("sketcher-smiles-input").value = RxnOptEngine.canonicalizeSmiles(rawSmi);
+        }
+      } catch (_) {}
+    });
+    return uiState.jsmeInstance;
+  }
+  return null;
+}
+
+function loadSmilesIntoSketcherWidget(smiles) {
+  const clean = String(smiles || "").trim();
+  document.getElementById("sketcher-smiles-input").value = clean;
+  const jsme = ensureJsmeInitialized();
+  if (!jsme) {
+    const box = document.getElementById("jsme-container");
+    box.innerHTML = `<div style="padding:24px;color:#475569;font-size:13px">2D Interactive Sketcher is loading from CDN (or offline). You can still use the <strong>Name / CAS Lookup</strong> bar above or edit SMILES below!</div>`;
+    return;
+  }
+  if (!clean) {
+    jsme.reset();
+    return;
+  }
+  const molblock = RxnOptEngine.smilesToMolblock(clean);
+  if (molblock) {
+    jsme.readMolFile(molblock);
+  } else {
+    jsme.readGenericMolecularInput(clean);
+  }
+}
+
+function openSketcherModal(titleText, initialName, initialSmiles, onApply) {
+  uiState.sketcherCallback = onApply;
+  document.getElementById("sketcher-title").textContent = `Draw or Lookup: ${titleText || "Molecule"}`;
+  document.getElementById("sketcher-name-query").value = initialName || "";
+  document.getElementById("sketcher-modal").classList.remove("hidden");
+  setTimeout(() => loadSmilesIntoSketcherWidget(initialSmiles), 40);
+}
+
+function closeSketcherModal() {
+  document.getElementById("sketcher-modal").classList.add("hidden");
+  uiState.sketcherCallback = null;
+}
+
+async function handleInlineNameLookup(queryText, onResolved, btnEl) {
+  const origTxt = btnEl ? btnEl.textContent : "";
+  try {
+    if (btnEl) btnEl.textContent = "...";
+    const res = await RxnOptEngine.resolveNameOrCasToSmiles(queryText);
+    onResolved(res.smiles, res.source);
+  } catch (err) {
+    showAlert(err.message);
+  } finally {
+    if (btnEl) btnEl.textContent = origTxt;
+  }
+}
+
+// --- Live Scale & Space Feasibility Banner ---
 function updateLiveSolventVolBanner() {
   const spec = uiState.draftSpec;
   if (!spec) return;
@@ -80,11 +153,38 @@ function updateLiveSolventVolBanner() {
   spec.default_concentration_m = concM;
   spec.default_time_h = parseFloat(document.getElementById("def-time-h").value) || 18.0;
   spec.default_temperature_c = parseFloat(document.getElementById("def-temp-c").value) || 60.0;
+  spec.boiling_guard_mode = document.getElementById("bp-guard-mode").value || "warn_only";
 
   const volUl = concM > 0 ? (subMmol / concM) * 1000.0 : 0;
   const hint = document.getElementById("live-solvent-vol-hint");
   if (hint) {
     hint.textContent = `Solvent Vol: ${volUl.toFixed(1)} µL (${(volUl / 1000.0).toFixed(3)} mL)/well`;
+  }
+  updateSpaceFeasibilityBadge();
+}
+
+function updateSpaceFeasibilityBadge() {
+  const badge = document.getElementById("space-feasibility-badge");
+  const spec = uiState.draftSpec;
+  if (!badge || !spec) return;
+  try {
+    const eff = RxnOptEngine.getEffectiveParameters(spec);
+    let rawTotal = 1;
+    eff.forEach((p) => {
+      if (p.kind === "chemical") rawTotal *= Math.max(1, (p.items || []).length);
+      else rawTotal *= Math.max(1, RxnOptEngine.parseNumericList(p.values).length);
+    });
+    if (rawTotal <= 12000) {
+      const sp = RxnOptEngine.buildReactionSpace(spec);
+      badge.textContent =
+        sp.prunedCount > 0
+          ? `${sp.totalCombos.toLocaleString()} feasible (${sp.prunedCount.toLocaleString()} unsafe/incompatible excluded)`
+          : `${sp.totalCombos.toLocaleString()} total combinations (all feasible)`;
+    } else {
+      badge.textContent = `${rawTotal.toLocaleString()} combinatorial candidates`;
+    }
+  } catch (_) {
+    badge.textContent = "Check SMILES / rules";
   }
 }
 
@@ -105,6 +205,8 @@ function loadTemplateIntoDraft(key) {
   const tpl = RxnOptEngine.STARTER_TEMPLATES[key];
   if (!tpl) return;
   uiState.draftSpec = JSON.parse(JSON.stringify(tpl));
+  if (!uiState.draftSpec.boiling_guard_mode) uiState.draftSpec.boiling_guard_mode = "warn_only";
+  if (!Array.isArray(uiState.draftSpec.constraints)) uiState.draftSpec.constraints = [];
   renderSetupBuilder();
 }
 
@@ -129,7 +231,11 @@ function renderSubstratesBuilder(spec) {
     row.innerHTML = `
       <div>
         <label>Substrate / Component Name</label>
-        <input type="text" class="input s-name" value="${escapeAttr(sub.name)}" placeholder="e.g. Benzaldehyde 1a" />
+        <input type="text" class="input s-name" value="${escapeAttr(sub.name)}" placeholder="e.g. Benzaldehyde or CAS" />
+        <div class="mini-action-bar">
+          <button type="button" class="btn-mini s-btn-lookup" title="Lookup SMILES from Name or CAS via PubChem/OPSIN">&#128269; Name&rarr;SMILES</button>
+          <button type="button" class="btn-mini s-btn-draw" title="Draw or edit 2D chemical structure">&#9999;&#65039; Draw</button>
+        </div>
       </div>
       <div>
         <label>Role</label>
@@ -137,7 +243,7 @@ function renderSubstratesBuilder(spec) {
       </div>
       <div>
         <label>SMILES <span class="s-mw-badge muted-small"></span></label>
-        <input type="text" class="input s-smiles" value="${escapeAttr(sub.smiles)}" placeholder="Paste SMILES..." />
+        <input type="text" class="input s-smiles" value="${escapeAttr(sub.smiles)}" placeholder="Paste SMILES or click Draw..." />
       </div>
       <div>
         <label>Loading (or comma-sep)</label>
@@ -152,7 +258,7 @@ function renderSubstratesBuilder(spec) {
       </div>
       <div>
         <label>Stock M (opt.)</label>
-        <input type="number" step="0.01" class="input s-stock" value="${escapeAttr(sub.stock_molarity_m ?? "")}" placeholder="Neat/Solid" />
+        <input type="number" step="0.01" class="input s-stock" value="${escapeAttr(sub.stock_molarity_m ?? "")}" placeholder="Auto/Solid" />
       </div>
       <div class="sub-mol-mini"></div>
       <div>
@@ -162,6 +268,7 @@ function renderSubstratesBuilder(spec) {
 
     const mini = row.querySelector(".sub-mol-mini");
     const badge = row.querySelector(".s-mw-badge");
+    const smiInp = row.querySelector(".s-smiles");
     const refreshSubMol = () => {
       const res = RxnOptEngine.renderMoleculeSVG(sub.smiles, 125, 68);
       if (res.valid) {
@@ -177,6 +284,25 @@ function renderSubstratesBuilder(spec) {
     refreshSubMol();
 
     row.querySelector(".s-name").addEventListener("input", (e) => (sub.name = e.target.value));
+    row.querySelector(".s-btn-lookup").addEventListener("click", (e) => {
+      const q = sub.name.replace(/\(.*?\)/g, "").trim() || sub.smiles;
+      handleInlineNameLookup(
+        q,
+        (smi) => {
+          sub.smiles = smi;
+          smiInp.value = smi;
+          refreshSubMol();
+        },
+        e.currentTarget
+      );
+    });
+    row.querySelector(".s-btn-draw").addEventListener("click", () => {
+      openSketcherModal(sub.name, sub.name.replace(/\(.*?\)/g, "").trim(), sub.smiles, (newSmi) => {
+        sub.smiles = newSmi;
+        smiInp.value = newSmi;
+        refreshSubMol();
+      });
+    });
     row.querySelector(".s-role").addEventListener("change", (e) => {
       sub.role = e.target.value;
       const rMeta = RxnOptEngine.SUBSTRATE_ROLES.find((x) => x.value === sub.role);
@@ -186,9 +312,13 @@ function renderSubstratesBuilder(spec) {
         renderSetupBuilder();
       }
     });
-    row.querySelector(".s-smiles").addEventListener("input", (e) => {
+    smiInp.addEventListener("input", (e) => {
       sub.smiles = e.target.value;
       refreshSubMol();
+    });
+    row.querySelector(".s-loading").addEventListener("change", (e) => {
+      sub.loading = e.target.value;
+      renderSetupBuilder();
     });
     row.querySelector(".s-loading").addEventListener("input", (e) => {
       sub.loading = e.target.value;
@@ -208,6 +338,117 @@ function renderSubstratesBuilder(spec) {
   });
 }
 
+function renderConstraintsBuilder(spec) {
+  const cWrap = document.getElementById("constraints-container");
+  cWrap.innerHTML = "";
+  if (!Array.isArray(spec.constraints)) spec.constraints = [];
+  const effParams = RxnOptEngine.getEffectiveParameters(spec);
+
+  if (!spec.constraints.length) {
+    cWrap.innerHTML = `<div class="muted-small">No custom exclusion rules defined. Click "+ Add Incompatibility Rule" to forbid specific reagent/condition pairs (e.g. KOtBu + DMF at &ge; 80 &deg;C).</div>`;
+    return;
+  }
+
+  const getChoicesForParam = (pName) => {
+    const p = effParams.find((x) => x.name === pName);
+    if (!p) return [];
+    if (p.kind === "chemical") return (p.items || []).map((it) => it.name);
+    return RxnOptEngine.parseNumericList(p.values).map(String);
+  };
+
+  spec.constraints.forEach((rule, rIdx) => {
+    if (!Array.isArray(rule.clauses) || rule.clauses.length < 2) {
+      const p0 = effParams[0]?.name || "";
+      const p1 = effParams[1]?.name || p0;
+      rule.clauses = [
+        { param: p0, op: "=", value: getChoicesForParam(p0)[0] || "" },
+        { param: p1, op: "=", value: getChoicesForParam(p1)[0] || "" },
+      ];
+    }
+    const c1 = rule.clauses[0];
+    const c2 = rule.clauses[1];
+
+    const paramOpts = (sel) =>
+      effParams.map((p) => `<option value="${escapeAttr(p.name)}" ${p.name === sel ? "selected" : ""}>${escapeAttr(p.name)}</option>`).join("");
+    const opOpts = (sel) =>
+      ["=", "!=", ">=", "<=", ">", "<"]
+        .map((op) => `<option value="${op}" ${op === sel ? "selected" : ""}>${op}</option>`)
+        .join("");
+
+    const row = document.createElement("div");
+    row.className = "constraint-row";
+    row.innerHTML = `
+      <div style="font-weight:700;font-size:12px;color:#9a3412;padding-bottom:8px">Exclude IF:</div>
+      <div style="min-width:140px">
+        <label>Parameter 1</label>
+        <select class="input c1-param">${paramOpts(c1.param)}</select>
+      </div>
+      <div style="width:74px">
+        <label>Op</label>
+        <select class="input c1-op">${opOpts(c1.op || "=")}</select>
+      </div>
+      <div style="width:130px">
+        <label>Value 1</label>
+        <input type="text" class="input c1-val" value="${escapeAttr(c1.value)}" list="dl-c1-${rIdx}" />
+        <datalist id="dl-c1-${rIdx}">${getChoicesForParam(c1.param).map((v) => `<option value="${escapeAttr(v)}"></option>`).join("")}</datalist>
+      </div>
+      <div style="font-weight:700;font-size:12px;color:#9a3412;padding-bottom:8px">AND</div>
+      <div style="min-width:140px">
+        <label>Parameter 2</label>
+        <select class="input c2-param">${paramOpts(c2.param)}</select>
+      </div>
+      <div style="width:74px">
+        <label>Op</label>
+        <select class="input c2-op">${opOpts(c2.op || "=")}</select>
+      </div>
+      <div style="width:130px">
+        <label>Value 2</label>
+        <input type="text" class="input c2-val" value="${escapeAttr(c2.value)}" list="dl-c2-${rIdx}" />
+        <datalist id="dl-c2-${rIdx}">${getChoicesForParam(c2.param).map((v) => `<option value="${escapeAttr(v)}"></option>`).join("")}</datalist>
+      </div>
+      <div style="flex:1;min-width:160px">
+        <label>Reason / Safety Note</label>
+        <input type="text" class="input c-reason" value="${escapeAttr(rule.reason || "")}" placeholder="e.g. Exothermic decomposition" />
+      </div>
+      <button type="button" class="btn-danger-sm c-del">&times;</button>
+    `;
+
+    row.querySelector(".c1-param").addEventListener("change", (e) => {
+      c1.param = e.target.value;
+      c1.value = getChoicesForParam(c1.param)[0] || "";
+      renderSetupBuilder();
+    });
+    row.querySelector(".c1-op").addEventListener("change", (e) => {
+      c1.op = e.target.value;
+      updateSpaceFeasibilityBadge();
+    });
+    row.querySelector(".c1-val").addEventListener("input", (e) => {
+      c1.value = e.target.value;
+      updateSpaceFeasibilityBadge();
+    });
+    row.querySelector(".c2-param").addEventListener("change", (e) => {
+      c2.param = e.target.value;
+      c2.value = getChoicesForParam(c2.param)[0] || "";
+      renderSetupBuilder();
+    });
+    row.querySelector(".c2-op").addEventListener("change", (e) => {
+      c2.op = e.target.value;
+      updateSpaceFeasibilityBadge();
+    });
+    row.querySelector(".c2-val").addEventListener("input", (e) => {
+      c2.value = e.target.value;
+      updateSpaceFeasibilityBadge();
+    });
+    row.querySelector(".c-reason").addEventListener("input", (e) => (rule.reason = e.target.value));
+    row.querySelector(".c-del").addEventListener("click", () => {
+      spec.constraints.splice(rIdx, 1);
+      renderSetupBuilder();
+    });
+
+    cWrap.appendChild(row);
+  });
+}
+
 function renderSetupBuilder() {
   const spec = uiState.draftSpec;
   if (!spec) return;
@@ -219,7 +460,7 @@ function renderSetupBuilder() {
   document.getElementById("def-conc-m").value = spec.default_concentration_m ?? 0.10;
   document.getElementById("def-time-h").value = spec.default_time_h ?? 18.0;
   document.getElementById("def-temp-c").value = spec.default_temperature_c ?? 60.0;
-  updateLiveSolventVolBanner();
+  document.getElementById("bp-guard-mode").value = spec.boiling_guard_mode || "warn_only";
 
   renderSubstratesBuilder(spec);
 
@@ -243,7 +484,12 @@ function renderSetupBuilder() {
         param.loading = param.role === "solvent" ? "" : param.role === "base" ? "1.5" : "5.0";
       }
       if (!param.loading_unit) {
-        param.loading_unit = param.role === "solvent" ? "vol" : param.role === "base" || param.role === "reactant" || param.role === "additive" ? "equiv" : "mol%";
+        param.loading_unit =
+          param.role === "solvent"
+            ? "vol"
+            : param.role === "base" || param.role === "reactant" || param.role === "additive"
+            ? "equiv"
+            : "mol%";
       }
 
       const roleOpts = RxnOptEngine.CHEMICAL_ROLES.map(
@@ -285,7 +531,7 @@ function renderSetupBuilder() {
         </div>
         ${
           isSolvent
-            ? `<div class="stoich-subbar"><span class="calc-pill">Solvent volume (µL &amp; mL) is automatically computed per well from Scale (${subMmol} mmol) &divide; Concentration (M).</span></div>`
+            ? `<div class="stoich-subbar"><span class="calc-pill">Solvent volume (µL &amp; mL) is automatically computed per well from Scale (${subMmol} mmol) &divide; Concentration (M). Boiling points checked automatically.</span></div>`
             : `<div class="stoich-subbar">
                 <div style="min-width:230px;flex:1">
                   <label>Stoichiometry / Loading <span class="muted-small">(single e.g. 5.0, or comma-sep e.g. 2.5, 5.0, 10.0 to optimize)</span></label>
@@ -300,7 +546,7 @@ function renderSetupBuilder() {
                 </div>
                 <div style="width:165px">
                   <label>Stock Solution (M, opt.)</label>
-                  <input type="number" step="0.01" class="input param-stock-input" value="${escapeAttr(param.stock_molarity_m ?? "")}" placeholder="Solid / Neat" />
+                  <input type="number" step="0.01" class="input param-stock-input" value="${escapeAttr(param.stock_molarity_m ?? "")}" placeholder="Auto Master-Mix" />
                 </div>
                 <div>${multiHint}</div>
               </div>`
@@ -353,8 +599,12 @@ function renderSetupBuilder() {
         rCard.className = "reagent-card";
         rCard.innerHTML = `
           <div class="reagent-card-top">
-            <input type="text" class="input r-name" placeholder="Short name (e.g. Et3N)" value="${escapeAttr(item.name)}" />
-            <button class="btn-danger-sm r-del" title="Delete">&times;</button>
+            <input type="text" class="input r-name" placeholder="Name or CAS (e.g. DABCO)" value="${escapeAttr(item.name)}" />
+            <button type="button" class="btn-danger-sm r-del" title="Delete">&times;</button>
+          </div>
+          <div class="mini-action-bar" style="justify-content:space-between">
+            <button type="button" class="btn-mini r-btn-lookup" title="Lookup SMILES from Name/CAS">&#128269; Lookup</button>
+            <button type="button" class="btn-mini r-btn-draw" title="Draw or modify 2D structure">&#9999;&#65039; Draw 2D</button>
           </div>
           <input type="text" class="input r-smiles" placeholder="Paste SMILES string..." value="${escapeAttr(item.smiles)}" />
           <div class="mol-preview"></div>
@@ -362,13 +612,15 @@ function renderSetupBuilder() {
         `;
         const preview = rCard.querySelector(".mol-preview");
         const metaLine = rCard.querySelector(".mol-meta-line");
+        const smiInp = rCard.querySelector(".r-smiles");
         const updateMol = (smi) => {
           const res = RxnOptEngine.renderMoleculeSVG(smi);
           if (res.valid) {
             preview.classList.remove("invalid");
             preview.innerHTML = res.svg;
             if (isSolvent) {
-              metaLine.textContent = res.mw ? `MW ${res.mw.toFixed(2)} g/mol` : "Solvent";
+              const bp = RxnOptEngine.getSolventBoilingPointC(item.name);
+              metaLine.textContent = `${res.mw ? `MW ${res.mw.toFixed(1)}` : "Solvent"}${bp !== null ? ` • bp ${bp} °C` : ""}`;
             } else {
               metaLine.textContent = formatMassPreview(res.mw, param.loading, param.loading_unit, subMmol);
             }
@@ -380,8 +632,29 @@ function renderSetupBuilder() {
         };
         updateMol(item.smiles);
 
-        rCard.querySelector(".r-name").addEventListener("input", (e) => (item.name = e.target.value));
-        rCard.querySelector(".r-smiles").addEventListener("input", (e) => {
+        rCard.querySelector(".r-name").addEventListener("input", (e) => {
+          item.name = e.target.value;
+          if (isSolvent) updateMol(item.smiles);
+        });
+        rCard.querySelector(".r-btn-lookup").addEventListener("click", (e) => {
+          handleInlineNameLookup(
+            item.name || item.smiles,
+            (smi) => {
+              item.smiles = smi;
+              smiInp.value = smi;
+              updateMol(smi);
+            },
+            e.currentTarget
+          );
+        });
+        rCard.querySelector(".r-btn-draw").addEventListener("click", () => {
+          openSketcherModal(item.name, item.name, item.smiles, (newSmi) => {
+            item.smiles = newSmi;
+            smiInp.value = newSmi;
+            updateMol(newSmi);
+          });
+        });
+        smiInp.addEventListener("input", (e) => {
           item.smiles = e.target.value;
           updateMol(item.smiles);
         });
@@ -464,6 +737,9 @@ function renderSetupBuilder() {
     pWrap.appendChild(card);
   });
 
+  renderConstraintsBuilder(spec);
+  updateLiveSolventVolBanner();
+
   const oWrap = document.getElementById("objectives-container");
   oWrap.innerHTML = "";
   spec.objectives.forEach((obj, oIdx) => {
@@ -472,26 +748,32 @@ function renderSetupBuilder() {
     row.innerHTML = `
       <div>
         <label>Target Column Name</label>
-        <input type="text" class="input o-name" value="${escapeAttr(obj.name)}" />
+        <input type="text" class="input o-name" value="${escapeAttr(obj.name)}" list="obj-presets-dl" />
+        <datalist id="obj-presets-dl">
+          <option value="yield_pct"></option>
+          <option value="ee_pct"></option>
+          <option value="ddg_kcal_mol"></option>
+          <option value="selectivity_pct"></option>
+        </datalist>
       </div>
       <div>
         <label>Goal</label>
         <select class="input o-dir">
-          <option value="maximize" ${obj.direction === "maximize" ? "selected" : ""}>Maximize (e.g. Yield, % ee)</option>
+          <option value="maximize" ${obj.direction === "maximize" ? "selected" : ""}>Maximize (Yield, % ee, &Delta;&Delta;G&Dagger;)</option>
           <option value="minimize" ${obj.direction === "minimize" ? "selected" : ""}>Minimize (e.g. Impurity)</option>
         </select>
       </div>
       <div>
         <label>Min Bound</label>
-        <input type="number" class="input o-low" value="${obj.low ?? 0}" />
+        <input type="number" step="0.1" class="input o-low" value="${obj.low ?? 0}" />
       </div>
       <div>
         <label>Max Bound</label>
-        <input type="number" class="input o-high" value="${obj.high ?? 100}" />
+        <input type="number" step="0.1" class="input o-high" value="${obj.high ?? 100}" />
       </div>
       <div>
         <label>Stopping Goal (Optional)</label>
-        <input type="number" class="input o-thresh" value="${obj.target_threshold ?? ""}" placeholder="e.g. 90" />
+        <input type="number" step="0.1" class="input o-thresh" value="${obj.target_threshold ?? ""}" placeholder="e.g. 90" />
       </div>
       <div>
         ${spec.objectives.length > 1 ? '<button class="btn-danger-sm o-del">&times;</button>' : ""}
@@ -555,12 +837,93 @@ function renderSidebar() {
       }
       uiState.activeSlug = slug;
       uiState.selectedWellIndex = 0;
+      uiState.peakEntries = {};
       renderSidebar();
       renderActiveCampaign();
       switchTab("plate");
     });
     listEl.appendChild(div);
   });
+}
+
+function renderStockPlanner(camp) {
+  const bodyEl = document.getElementById("stock-planner-body");
+  bodyEl.classList.toggle("hidden", !uiState.showStockPlan);
+  if (!uiState.showStockPlan) return;
+
+  const overagePct = parseFloat(document.getElementById("stock-overage-pct").value) || 15;
+  const targetDispenseUl = parseFloat(document.getElementById("stock-dispense-ul").value) || 50;
+  const plan = RxnOptEngine.computeStockMasterMixPlan(camp.pendingPlate, camp.spec, {
+    overagePct,
+    targetDispenseUl,
+  });
+
+  const vTbl = document.getElementById("stock-vials-table");
+  vTbl.innerHTML =
+    `<thead><tr>
+      <th>Stock ID</th><th>Parameter</th><th>Component</th><th>Wells Used</th>
+      <th>Dispense / Well</th><th>Stock Conc. (M)</th><th>Prepare Vol (+${overagePct}%)</th><th>Weigh Mass (mg)</th>
+    </tr></thead><tbody>` +
+    plan.stockSolutions
+      .map(
+        (s) => `<tr>
+        <td><strong>${s.stock_id}</strong></td>
+        <td>${escapeAttr(s.parameter)}</td>
+        <td><strong>${escapeAttr(s.reagent)}</strong></td>
+        <td style="max-width:210px;white-space:normal">${escapeAttr(s.wells_list)} (${s.well_count})</td>
+        <td><strong>${escapeAttr(s.dispense_per_well_uL)}</strong></td>
+        <td>${s.stock_molarity_m} M</td>
+        <td><strong>${s.prepare_volume_mL} mL</strong> (${s.prepare_volume_uL} µL)</td>
+        <td>${s.weigh_mass_mg !== null ? `<strong>${s.weigh_mass_mg} mg</strong>` : "—"}</td>
+      </tr>`
+      )
+      .join("") +
+    `</tbody>`;
+
+  const pTbl = document.getElementById("stock-pipetting-table");
+  pTbl.innerHTML =
+    `<thead><tr>
+      <th>Well</th><th>Solvent</th><th>Stock Aliquots to Pipette</th><th>Neat Makeup Solvent</th><th>Final Well Vol</th>
+    </tr></thead><tbody>` +
+    plan.wellPipetting
+      .map(
+        (w) => `<tr>
+        <td><strong>${w.well_id}</strong></td>
+        <td>${escapeAttr(w.solvent)}</td>
+        <td style="white-space:normal">${escapeAttr(w.stock_aliquots)}</td>
+        <td><strong>${w.neat_makeup_solvent_uL} µL</strong></td>
+        <td>${w.final_well_volume_uL} µL</td>
+      </tr>`
+      )
+      .join("") +
+    `</tbody>`;
+}
+
+function printStockChecklist() {
+  const camp = uiState.campaigns[uiState.activeSlug];
+  if (!camp) return;
+  const overagePct = parseFloat(document.getElementById("stock-overage-pct").value) || 15;
+  const targetDispenseUl = parseFloat(document.getElementById("stock-dispense-ul").value) || 50;
+  const plan = RxnOptEngine.computeStockMasterMixPlan(camp.pendingPlate, camp.spec, { overagePct, targetDispenseUl });
+
+  const win = window.open("", "_blank");
+  if (!win) return;
+  win.document.write(`<!DOCTYPE html><html><head><title>${escapeAttr(camp.spec.name)} — Round ${camp.currentRound + 1} Bench Checklist</title>
+    <style>body{font-family:sans-serif;padding:20px;color:#0f172a}table{width:100%;border-collapse:collapse;margin-bottom:20px;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}</style>
+  </head><body>
+    <h2>RxnOpt HTE Glovebox / Bench Checklist — ${escapeAttr(camp.spec.name)} (Round ${camp.currentRound + 1})</h2>
+    <p>Scale: <strong>${camp.spec.substrate_mmol || 0.1} mmol</strong> • Overage: <strong>+${overagePct}%</strong></p>
+    <h3>1. Stock Solutions to Prepare</h3>
+    <table><thead><tr><th> Done </th><th>ID</th><th>Component</th><th>Weigh Mass (mg)</th><th>Total Solvent Vol (mL)</th><th>Conc (M)</th><th>Dispense/Well</th><th>Target Wells</th></tr></thead><tbody>
+      ${plan.stockSolutions.map((s) => `<tr><td>&#9744;</td><td><strong>${s.stock_id}</strong></td><td>${escapeAttr(s.reagent)}</td><td><strong>${s.weigh_mass_mg ?? "—"} mg</strong></td><td><strong>${s.prepare_volume_mL} mL</strong></td><td>${s.stock_molarity_m} M</td><td>${escapeAttr(s.dispense_per_well_uL)}</td><td>${escapeAttr(s.wells_list)}</td></tr>`).join("")}
+    </tbody></table>
+    <h3>2. Well-by-Well Dispensing Map</h3>
+    <table><thead><tr><th> Done </th><th>Well</th><th>Solvent</th><th>Neat Makeup Solvent (µL)</th><th>Stock Aliquots</th><th>Total Vol</th></tr></thead><tbody>
+      ${plan.wellPipetting.map((w) => `<tr><td>&#9744;</td><td><strong>${w.well_id}</strong></td><td>${escapeAttr(w.solvent)}</td><td><strong>${w.neat_makeup_solvent_uL} µL</strong></td><td>${escapeAttr(w.stock_aliquots)}</td><td>${w.final_well_volume_uL} µL</td></tr>`).join("")}
+    </tbody></table>
+    <script>window.print();<\/script>
+  </body></html>`);
+  win.document.close();
 }
 
 function renderActiveCampaign() {
@@ -576,8 +939,13 @@ function renderActiveCampaign() {
     return;
   }
 
-  // Ensure older saved plates also carry computed solvent_volume_uL
   camp.pendingPlate = camp.pendingPlate.map((r) => RxnOptEngine.enrichWellWithStoichiometryAndVolumes(r, camp.spec));
+
+  // Auto-populate IS equiv if an internal_standard substrate is present
+  const isSub = (camp.spec.substrates || []).find((s) => s.role === "internal_standard");
+  if (isSub && RxnOptEngine.parseNumericList(isSub.loading).length) {
+    document.getElementById("calc-is-equiv").value = RxnOptEngine.parseNumericList(isSub.loading)[0];
+  }
 
   const { space, analytics } = recomputeCampaignView(camp);
   const nextRound = camp.currentRound + 1;
@@ -585,7 +953,7 @@ function renderActiveCampaign() {
   const dims = RxnOptEngine.PLATE_DIMS[pFormat] || RxnOptEngine.PLATE_DIMS[24];
 
   const badge = document.getElementById("active-campaign-badge");
-  badge.textContent = `${camp.spec.name} (${space.totalCombos.toLocaleString()} combinations • ${camp.spec.substrate_mmol || 0.1} mmol scale)`;
+  badge.textContent = `${camp.spec.name} (${space.totalCombos.toLocaleString()} feasible • ${camp.spec.substrate_mmol || 0.1} mmol)`;
 
   document.getElementById("convergence-banner").classList.toggle("hidden", !analytics.isConverged);
   document.getElementById("plate-round-pill").textContent = `Round ${nextRound}`;
@@ -599,6 +967,7 @@ function renderActiveCampaign() {
 
   renderWellGrid(camp, dims);
   renderWellInspector(camp, uiState.selectedWellIndex);
+  renderStockPlanner(camp);
   renderPendingTable(camp, space);
   renderAnalytics(camp, space, analytics);
 }
@@ -625,7 +994,8 @@ function renderWellGrid(camp, dims) {
         cell.className = `well-cell active-well ${hit.idx === uiState.selectedWellIndex ? "selected-well" : ""}`;
         const pv = hit.row[predKey];
         const volTxt = hit.row.solvent_volume_uL != null ? `${Number(hit.row.solvent_volume_uL).toFixed(0)}µL` : "";
-        cell.innerHTML = `<div>${wId}</div><div class="well-pred">${
+        const warnIcon = hit.row.bp_warning ? " ⚠️" : "";
+        cell.innerHTML = `<div>${wId}${warnIcon}</div><div class="well-pred">${
           pv != null ? `~${Number(pv).toFixed(0)}%` : volTxt
         }</div>`;
         cell.addEventListener("click", () => {
@@ -662,7 +1032,7 @@ function renderWellInspector(camp, idx) {
     .map((o) => {
       const m = well[`pred_${o.name}_mean`];
       const s = well[`pred_${o.name}_std`];
-      return m != null ? `<span class="calc-pill-blue">GP Pred ${o.name}: ${Number(m).toFixed(1)} &plusmn; ${Number(s).toFixed(1)}</span>` : "";
+      return m != null ? `<span class="calc-pill-blue">GP Pred ${escapeAttr(o.name)}: ${Number(m).toFixed(1)} &plusmn; ${Number(s).toFixed(1)}</span>` : "";
     })
     .filter(Boolean)
     .join(" ");
@@ -693,6 +1063,7 @@ function renderWellInspector(camp, idx) {
     </div>
     <div style="margin:8px 0;display:flex;gap:6px;flex-wrap:wrap">
       ${condBadges.map((b) => `<span class="calc-pill">${b}</span>`).join("")}
+      ${well.bp_warning ? `<span class="calc-pill-warn">⚠️ ${escapeAttr(well.bp_warning)}</span>` : ""}
     </div>
     <table class="recipe-mini-table">
       <thead><tr><th>Role / Param</th><th>Component</th><th>Loading</th><th>Per-Well Amount</th></tr></thead>
@@ -729,6 +1100,8 @@ function getColumnLabel(paramName, spec) {
 }
 
 function renderPendingTable(camp, space) {
+  document.getElementById("peak-calc-toolbar").classList.toggle("hidden", !uiState.showPeakCalc);
+
   const tbl = document.getElementById("pending-plate-table");
   const effParams = (space.effectiveParameters || camp.spec.parameters).map((p) => p.name);
   const extraComputedCols = [];
@@ -757,14 +1130,31 @@ function renderPendingTable(camp, space) {
         : c;
     thead += `<th>${nice}</th>`;
   });
+  if (uiState.showPeakCalc) {
+    thead += `<th>LC-MS Prod / IS Area</th><th>Chiral Peak 1 / Peak 2 (or er)</th>`;
+  }
   if (hasPreds) objs.forEach((o) => (thead += `<th>GP Pred ${escapeAttr(o)}</th>`));
   objs.forEach((o) => (thead += `<th>Measured ${escapeAttr(o)} *</th>`));
   thead += `</tr></thead><tbody>`;
 
   camp.pendingPlate.forEach((row, rIdx) => {
-    thead += `<tr><td><strong>${row.well_id}</strong></td>`;
+    const pk = uiState.peakEntries[rIdx] || {};
+    thead += `<tr><td><strong>${row.well_id}</strong>${row.bp_warning ? ' <span title="' + escapeAttr(row.bp_warning) + '">⚠️</span>' : ""}</td>`;
     effParams.forEach((p) => (thead += `<td>${row[p] ?? "—"}</td>`));
     extraComputedCols.forEach((c) => (thead += `<td><strong>${row[c] ?? "—"}</strong></td>`));
+
+    if (uiState.showPeakCalc) {
+      thead += `<td>
+        <input type="number" step="any" class="peak-mini-input pk-prod" data-row="${rIdx}" value="${escapeAttr(pk.prodArea ?? "")}" placeholder="Prod" />
+        <input type="number" step="any" class="peak-mini-input pk-is" data-row="${rIdx}" value="${escapeAttr(pk.isArea ?? "")}" placeholder="IS" />
+      </td>
+      <td>
+        <input type="text" class="peak-mini-input pk-maj" data-row="${rIdx}" value="${escapeAttr(pk.majPeak ?? "")}" placeholder="Maj or 96:4" />
+        <input type="number" step="any" class="peak-mini-input pk-min" data-row="${rIdx}" value="${escapeAttr(pk.minPeak ?? "")}" placeholder="Min" />
+        <div class="muted-small pk-chiral-readout" data-row="${rIdx}">${escapeAttr(pk.summary || "")}</div>
+      </td>`;
+    }
+
     if (hasPreds) {
       objs.forEach((o) => {
         const m = row[`pred_${o}_mean`], s = row[`pred_${o}_std`];
@@ -773,12 +1163,91 @@ function renderPendingTable(camp, space) {
     }
     objs.forEach((o) => {
       const v = row[o] != null ? row[o] : "";
-      thead += `<td><input type="number" step="0.1" class="yield-input" data-row="${rIdx}" data-obj="${escapeAttr(o)}" value="${v}" placeholder="Enter..." /></td>`;
+      thead += `<td><input type="number" step="0.01" class="yield-input" data-row="${rIdx}" data-obj="${escapeAttr(o)}" value="${v}" placeholder="Enter..." /></td>`;
     });
     thead += `</tr>`;
   });
   thead += `</tbody>`;
   tbl.innerHTML = thead;
+
+  if (uiState.showPeakCalc) {
+    bindPeakConverterInputs(camp);
+  }
+}
+
+function bindPeakConverterInputs(camp) {
+  const recalcRow = (rIdx) => {
+    const pk = (uiState.peakEntries[rIdx] = uiState.peakEntries[rIdx] || {});
+    const isEq = parseFloat(document.getElementById("calc-is-equiv").value) || 0.25;
+    const rf = parseFloat(document.getElementById("calc-rf").value) || 1.0;
+
+    // 1. LC-MS Yield
+    const yld = RxnOptEngine.computeYieldFromAreas(pk.prodArea, pk.isArea, isEq, rf);
+    if (yld !== null) {
+      const yObj = camp.spec.objectives.find((o) => o.name.toLowerCase().includes("yield")) || camp.spec.objectives[0];
+      if (yObj) {
+        camp.pendingPlate[rIdx][yObj.name] = yld;
+        const yInp = document.querySelector(`.yield-input[data-row="${rIdx}"][data-obj="${yObj.name}"]`);
+        if (yInp) yInp.value = yld;
+      }
+    }
+
+    // 2. Chiral HPLC er / % ee / Eyring ΔΔG‡
+    const tempC = camp.pendingPlate[rIdx].temperature_c ?? camp.spec.default_temperature_c ?? 25.0;
+    const ch = RxnOptEngine.computeChiralMetrics(pk.majPeak, pk.minPeak, tempC);
+    const readout = document.querySelector(`.pk-chiral-readout[data-row="${rIdx}"]`);
+    if (ch) {
+      pk.summary = `${ch.er_str} er • ${ch.ee_pct}% ee • ΔΔG‡=${ch.ddg_kcal_mol} kcal/mol`;
+      if (readout) readout.textContent = pk.summary;
+      camp.spec.objectives.forEach((o) => {
+        const nm = o.name.toLowerCase();
+        if (nm.includes("ddg")) {
+          camp.pendingPlate[rIdx][o.name] = ch.ddg_kcal_mol;
+          const inp = document.querySelector(`.yield-input[data-row="${rIdx}"][data-obj="${o.name}"]`);
+          if (inp) inp.value = ch.ddg_kcal_mol;
+        } else if (nm === "ee" || nm.includes("ee_") || nm.includes("selectivity") || nm.includes("enantio")) {
+          camp.pendingPlate[rIdx][o.name] = ch.ee_pct;
+          const inp = document.querySelector(`.yield-input[data-row="${rIdx}"][data-obj="${o.name}"]`);
+          if (inp) inp.value = ch.ee_pct;
+        }
+      });
+    } else if (readout) {
+      readout.textContent = "";
+    }
+  };
+
+  document.querySelectorAll(".pk-prod").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      const r = parseInt(e.target.dataset.row, 10);
+      uiState.peakEntries[r] = uiState.peakEntries[r] || {};
+      uiState.peakEntries[r].prodArea = e.target.value;
+      recalcRow(r);
+    });
+  });
+  document.querySelectorAll(".pk-is").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      const r = parseInt(e.target.dataset.row, 10);
+      uiState.peakEntries[r] = uiState.peakEntries[r] || {};
+      uiState.peakEntries[r].isArea = e.target.value;
+      recalcRow(r);
+    });
+  });
+  document.querySelectorAll(".pk-maj").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      const r = parseInt(e.target.dataset.row, 10);
+      uiState.peakEntries[r] = uiState.peakEntries[r] || {};
+      uiState.peakEntries[r].majPeak = e.target.value;
+      recalcRow(r);
+    });
+  });
+  document.querySelectorAll(".pk-min").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      const r = parseInt(e.target.dataset.row, 10);
+      uiState.peakEntries[r] = uiState.peakEntries[r] || {};
+      uiState.peakEntries[r].minPeak = e.target.value;
+      recalcRow(r);
+    });
+  });
 }
 
 function renderAnalytics(camp, space, analytics) {
@@ -865,7 +1334,6 @@ function downloadCurrentPlateExcel() {
   const wsList = XLSX.utils.json_to_sheet(camp.pendingPlate);
   XLSX.utils.book_append_sheet(wb, wsList, "well_list");
 
-  // 2D visual map sheet
   const pFormat = camp.spec.plate_format || 24;
   const dims = RxnOptEngine.PLATE_DIMS[pFormat] || RxnOptEngine.PLATE_DIMS[24];
   const effParams = RxnOptEngine.getEffectiveParameters(camp.spec).map((p) => p.name);
@@ -876,17 +1344,22 @@ function downloadCurrentPlateExcel() {
     const rowArr = [rLet];
     for (let c = 1; c <= dims.cols; c++) {
       const hit = byWell.get(`${rLet}${String(c).padStart(2, "0")}`);
-      rowArr.push(
-        hit
-          ? effParams.map((p) => hit[p]).join(" | ") + ` | ${hit.solvent_volume_uL} µL`
-          : ""
-      );
+      rowArr.push(hit ? effParams.map((p) => hit[p]).join(" | ") + ` | ${hit.solvent_volume_uL} µL` : "");
     }
     gridAoA.push(rowArr);
   }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(gridAoA), "visual_plate_map");
 
-  // Bench weighing & liquid dispensing recipe per well
+  // Stock Master-Mix & Pipetting Plan Sheets
+  const overagePct = parseFloat(document.getElementById("stock-overage-pct").value) || 15;
+  const targetDispenseUl = parseFloat(document.getElementById("stock-dispense-ul").value) || 50;
+  const stockPlan = RxnOptEngine.computeStockMasterMixPlan(camp.pendingPlate, camp.spec, { overagePct, targetDispenseUl });
+  if (stockPlan.stockSolutions.length) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(stockPlan.stockSolutions), "stock_master_mixes");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(stockPlan.wellPipetting), "pipetting_checklist");
+  }
+
+  // Direct neat weighing sheet
   const weighingRows = [];
   camp.pendingPlate.forEach((well) => {
     const recipe = RxnOptEngine.computeWellRecipe(well, camp.spec);
@@ -907,28 +1380,6 @@ function downloadCurrentPlateExcel() {
   if (weighingRows.length) {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(weighingRows), "bench_weighing_sheet");
   }
-
-  // Reagent count & total plate consumption summary
-  const summaryMap = new Map();
-  weighingRows.forEach((w) => {
-    const key = `${w.parameter}||${w.reagent}`;
-    if (!summaryMap.has(key)) {
-      summaryMap.set(key, {
-        parameter: w.parameter,
-        reagent: w.reagent,
-        well_count: 0,
-        total_mmol: 0,
-        total_mass_mg: 0,
-        total_volume_uL: 0,
-      });
-    }
-    const acc = summaryMap.get(key);
-    acc.well_count += 1;
-    if (w.mmol != null) acc.total_mmol = Number((acc.total_mmol + w.mmol).toFixed(4));
-    if (w.mass_mg != null) acc.total_mass_mg = Number((acc.total_mass_mg + w.mass_mg).toFixed(2));
-    if (w.volume_uL != null) acc.total_volume_uL = Number((acc.total_volume_uL + w.volume_uL).toFixed(1));
-  });
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(Array.from(summaryMap.values())), "reagent_summary");
 
   XLSX.writeFile(wb, `${uiState.activeSlug}_round_${camp.currentRound + 1}_plate.xlsx`);
 }
@@ -960,6 +1411,7 @@ function ingestCompletedRowsAndAdvance(rawRows) {
     camp.history.push(clean);
   });
   camp.currentRound = nextR;
+  uiState.peakEntries = {};
 
   const space = RxnOptEngine.buildReactionSpace(camp.spec);
   const nextRaw = RxnOptEngine.proposeNextBatch(
@@ -993,12 +1445,74 @@ async function boot() {
   tplSelect.value = "cn_cross_coupling";
   tplSelect.addEventListener("change", (e) => loadTemplateIntoDraft(e.target.value));
 
-  ["sub-mmol", "def-conc-m", "def-time-h", "def-temp-c"].forEach((id) => {
+  ["sub-mmol", "def-conc-m", "def-time-h", "def-temp-c", "bp-guard-mode"].forEach((id) => {
     document.getElementById(id).addEventListener("change", () => {
       updateLiveSolventVolBanner();
       renderSetupBuilder();
     });
     document.getElementById(id).addEventListener("input", updateLiveSolventVolBanner);
+  });
+
+  // Sketcher Modal controls
+  document.getElementById("btn-close-sketcher").addEventListener("click", closeSketcherModal);
+  document.getElementById("btn-sketcher-lookup").addEventListener("click", (e) => {
+    const q = document.getElementById("sketcher-name-query").value;
+    handleInlineNameLookup(
+      q,
+      (smi) => {
+        loadSmilesIntoSketcherWidget(smi);
+      },
+      e.currentTarget
+    );
+  });
+  document.getElementById("btn-load-smiles-into-sketcher").addEventListener("click", () => {
+    loadSmilesIntoSketcherWidget(document.getElementById("sketcher-smiles-input").value);
+  });
+  document.getElementById("btn-apply-sketcher").addEventListener("click", () => {
+    let smi = document.getElementById("sketcher-smiles-input").value.trim();
+    if (uiState.jsmeInstance) {
+      try {
+        const drawn = uiState.jsmeInstance.smiles();
+        if (drawn) smi = RxnOptEngine.canonicalizeSmiles(drawn);
+      } catch (_) {}
+    }
+    if (smi && uiState.sketcherCallback) {
+      uiState.sketcherCallback(smi);
+    }
+    closeSketcherModal();
+  });
+
+  // Stock Master-Mix Planner controls
+  document.getElementById("btn-toggle-stock-plan").addEventListener("click", () => {
+    uiState.showStockPlan = !uiState.showStockPlan;
+    const camp = uiState.campaigns[uiState.activeSlug];
+    if (camp) renderStockPlanner(camp);
+  });
+  document.getElementById("btn-print-stock-plan").addEventListener("click", printStockChecklist);
+  ["stock-overage-pct", "stock-dispense-ul"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", () => {
+      const camp = uiState.campaigns[uiState.activeSlug];
+      if (camp) renderStockPlanner(camp);
+    });
+  });
+
+  // Peak Converter controls
+  document.getElementById("btn-toggle-peak-calc").addEventListener("click", () => {
+    uiState.showPeakCalc = !uiState.showPeakCalc;
+    const camp = uiState.campaigns[uiState.activeSlug];
+    if (camp) {
+      const { space } = recomputeCampaignView(camp);
+      renderPendingTable(camp, space);
+    }
+  });
+  ["calc-is-equiv", "calc-rf"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", () => {
+      const camp = uiState.campaigns[uiState.activeSlug];
+      if (camp && uiState.showPeakCalc) {
+        const { space } = recomputeCampaignView(camp);
+        renderPendingTable(camp, space);
+      }
+    });
   });
 
   document.querySelectorAll(".step-tab").forEach((btn) => {
@@ -1017,6 +1531,21 @@ async function boot() {
       loading: idx === 1 ? "1.0" : "1.5",
       loading_unit: "equiv",
       stock_molarity_m: "",
+    });
+    renderSetupBuilder();
+  });
+
+  document.getElementById("btn-add-constraint").addEventListener("click", () => {
+    if (!Array.isArray(uiState.draftSpec.constraints)) uiState.draftSpec.constraints = [];
+    const eff = RxnOptEngine.getEffectiveParameters(uiState.draftSpec);
+    const p0 = eff[0]?.name || "";
+    const p1 = eff[1]?.name || p0;
+    uiState.draftSpec.constraints.push({
+      clauses: [
+        { param: p0, op: "=", value: "" },
+        { param: p1, op: "=", value: "" },
+      ],
+      reason: "Incompatible combination",
     });
     renderSetupBuilder();
   });
@@ -1075,7 +1604,7 @@ async function boot() {
 
   document.getElementById("btn-build-campaign").addEventListener("click", () => {
     showAlert("");
-    showLoading("Encoding SMILES, calculating stoichiometry/solvent volumes & designing Round 1 HTE plate...");
+    showLoading("Encoding SMILES, applying safety rules & designing Round 1 HTE plate...");
     setTimeout(() => {
       try {
         updateLiveSolventVolBanner();
@@ -1103,6 +1632,7 @@ async function boot() {
         };
         uiState.activeSlug = slug;
         uiState.selectedWellIndex = 0;
+        uiState.peakEntries = {};
         persistCampaigns();
         renderSidebar();
         renderActiveCampaign();
@@ -1122,11 +1652,16 @@ async function boot() {
     if (!camp) return;
     document.querySelectorAll(".yield-input").forEach((inp) => {
       const rIdx = parseInt(inp.dataset.row, 10);
+      const objName = inp.dataset.obj.toLowerCase();
       const row = camp.pendingPlate[rIdx];
       const baseBoost = camp.currentRound * 9;
       const hash = JSON.stringify(row).split("").reduce((a, c) => a + c.charCodeAt(0), 0);
-      const sim = Math.min(98.5, Math.max(18.0, 44 + baseBoost + (hash % 44) + Math.random() * 5));
-      inp.value = sim.toFixed(1);
+      if (objName.includes("ddg")) {
+        inp.value = Math.min(3.1, 0.5 + (hash % 18) * 0.12 + camp.currentRound * 0.25).toFixed(2);
+      } else {
+        const sim = Math.min(98.5, Math.max(18.0, 44 + baseBoost + (hash % 44) + Math.random() * 5));
+        inp.value = sim.toFixed(1);
+      }
     });
   });
 

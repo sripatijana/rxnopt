@@ -108,6 +108,109 @@ const NUMERICAL_CONDITION_PRESETS = {
   },
 };
 
+const SOLVENT_BOILING_POINTS_C = {
+  dcm: 40,
+  dichloromethane: 40,
+  ch2cl2: 40,
+  mtbe: 55,
+  tbme: 55,
+  acetone: 56,
+  chloroform: 61,
+  chcl3: 61,
+  meoh: 65,
+  methanol: 65,
+  thf: 66,
+  tetrahydrofuran: 66,
+  dipe: 68,
+  hexane: 69,
+  etoac: 77,
+  "ethyl acetate": 77,
+  etoh: 78,
+  ethanol: 78,
+  mecn: 82,
+  acetonitrile: 82,
+  dce: 84,
+  "1,2-dichloroethane": 84,
+  dme: 85,
+  water: 100,
+  h2o: 100,
+  "1,4-dioxane": 101,
+  dioxane: 101,
+  "t-amoh": 102,
+  phcf3: 102,
+  trifluorotoluene: 102,
+  cpme: 106,
+  toluene: 111,
+  "n-buoh": 118,
+  "p-xylene": 138,
+  xylene: 138,
+  dmf: 153,
+  dmac: 165,
+  dmso: 189,
+  nmp: 202,
+};
+
+const BUILT_IN_NAME_LOOKUP = {
+  benzaldehyde: "O=Cc1ccccc1",
+  "4-bromoanisole": "COc1ccc(Br)cc1",
+  bromobenzene: "Brc1ccccc1",
+  chlorobenzene: "Clc1ccccc1",
+  iodobenzene: "Ic1ccccc1",
+  styrene: "C=Cc1ccccc1",
+  morpholine: "C1COCCN1",
+  piperidine: "C1CCNCC1",
+  aniline: "Nc1ccccc1",
+  "ethyl bromodifluoroacetate": "CCOC(=O)C(F)(F)Br",
+  dodecane: "CCCCCCCCCCCC",
+  mesitylene: "Cc1cc(C)cc(C)c1",
+  "1,3,5-trimethoxybenzene": "COc1cc(OC)cc(OC)c1",
+  ferrocene: "[Fe].c1cccc1.c1cccc1",
+  tempo: "CC1(C)CCCC(C)(C)N1[O]",
+  thf: "C1CCOC1",
+  mtbe: "COC(C)(C)C",
+  cpme: "COC1CCCC1",
+  dipe: "CC(C)OC(C)C",
+  toluene: "Cc1ccccc1",
+  "1,4-dioxane": "O1CCOCC1",
+  dioxane: "O1CCOCC1",
+  mecn: "CC#N",
+  acetonitrile: "CC#N",
+  dmf: "CN(C)C=O",
+  dmso: "CS(=O)C",
+  dcm: "ClCCl",
+  dce: "ClCCCl",
+  etoac: "CC(=O)OCC",
+  methanol: "CO",
+  ethanol: "CCO",
+  "p-xylene": "Cc1ccc(C)cc1",
+  phcf3: "FC(F)(F)c1ccccc1",
+  cs2co3: "C(=O)([O-])[O-].[Cs+].[Cs+]",
+  k2co3: "C(=O)([O-])[O-].[K+].[K+]",
+  na2co3: "C(=O)([O-])[O-].[Na+].[Na+]",
+  k3po4: "[O-]P(=O)([O-])[O-].[K+].[K+].[K+]",
+  koac: "CC(=O)[O-].[K+]",
+  csoac: "CC(=O)[O-].[Cs+]",
+  naoac: "CC(=O)[O-].[Na+]",
+  kotbu: "CC(C)(C)[O-].[K+]",
+  naotbu: "CC(C)(C)[O-].[Na+]",
+  et3n: "CCN(CC)CC",
+  triethylamine: "CCN(CC)CC",
+  dipea: "CCN(C(C)C)C(C)C",
+  dbu: "N1=C2CCCCN2CCC1",
+  dabco: "C1CN2CCN1CC2",
+  btmg: "CN(C)C(=NC(C)(C)C)N(C)C",
+  pyridine: "c1ccncc1",
+  "2,6-lutidine": "Cc1cccc(C)n1",
+  pph3: "c1ccc(P(c2ccccc2)c2ccccc2)cc1",
+  pcy3: "C1CCC(P(C2CCCCC2)C2CCCCC2)CC1",
+  xphos: "CC(C)c1cc(C(C)C)c(-c2ccccc2P(C2CCCCC2)C2CCCCC2)c(C(C)C)c1",
+  sphos: "COc1cccc(OC)c1-c1ccccc1P(C1CCCCC1)C1CCCCC1",
+  ruphos: "CC(C)Oc1cccc(OC(C)C)c1-c1ccccc1P(C1CCCCC1)C1CCCCC1",
+  brettphos: "COc1ccc(OC)c(c2ccccc2P(C2CCCCC2)C2CCCCC2)c1-c1c(C(C)C)cc(C(C)C)cc1C(C)C",
+  tbuxphos: "CC(C)c1cc(C(C)C)c(-c2ccccc2P(C(C)(C)C)C(C)(C)C)c(C(C)C)c1",
+  "4czipn": "N#Cc1c(-n2c3ccccc3c3ccccc32)c(C#N)c(-n2c3ccccc3c3ccccc32)c(-n2c3ccccc3c3ccccc32)c1-n1c2ccccc2c2ccccc21",
+};
+
 const REAGENT_PRESETS = {
   common_solvents: {
     THF: "C1CCOC1",
@@ -261,6 +364,16 @@ const STARTER_TEMPLATES = {
     objectives: [
       { name: "yield_pct", direction: "maximize", low: 0, high: 100, target_threshold: 90 },
       { name: "selectivity_pct", direction: "maximize", low: 0, high: 100, target_threshold: 95 },
+    ],
+    boiling_guard_mode: "exclude_sealed",
+    constraints: [
+      {
+        clauses: [
+          { param: "base", op: "=", value: "KOtBu" },
+          { param: "temperature_c", op: ">=", value: "100" },
+        ],
+        reason: "Avoid strong alkoxide thermal decomposition at >= 100 °C",
+      },
     ],
   },
   asymmetric_catalysis: {
@@ -600,6 +713,327 @@ function renderMoleculeSVG(smiles, width = 180, height = 115) {
   };
 }
 
+function smilesToMolblock(smiles) {
+  const s = (smiles || "").trim();
+  if (!s || !RDKitModule) return null;
+  let mol = null;
+  try {
+    mol = RDKitModule.get_mol(s);
+    if (mol && mol.is_valid()) {
+      const mb = mol.get_molblock();
+      mol.delete();
+      return mb;
+    }
+    if (mol) mol.delete();
+  } catch (_) {
+    if (mol) mol.delete();
+  }
+  return null;
+}
+
+function canonicalizeSmiles(smiles) {
+  const s = (smiles || "").trim();
+  if (!s || !RDKitModule) return s;
+  let mol = null;
+  try {
+    mol = RDKitModule.get_mol(s);
+    if (mol && mol.is_valid()) {
+      const can = mol.get_smiles();
+      mol.delete();
+      return can || s;
+    }
+    if (mol) mol.delete();
+  } catch (_) {
+    if (mol) mol.delete();
+  }
+  return s;
+}
+
+async function resolveNameOrCasToSmiles(query) {
+  const q = String(query || "").trim();
+  if (!q) throw new Error("Enter a chemical name, abbreviation, or CAS number.");
+  const qLow = q.toLowerCase();
+  if (BUILT_IN_NAME_LOOKUP[qLow]) {
+    return { smiles: BUILT_IN_NAME_LOOKUP[qLow], source: "RxnOpt Built-in Library" };
+  }
+  // Check all presets too
+  for (const grp of Object.values(REAGENT_PRESETS)) {
+    for (const [k, smi] of Object.entries(grp)) {
+      if (k.toLowerCase() === qLow) {
+        return { smiles: smi, source: "RxnOpt Presets" };
+      }
+    }
+  }
+
+  // 1. PubChem PUG REST (CORS enabled, supports common names, trade names, and CAS RN)
+  try {
+    const url = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(
+      q
+    )}/property/IsomericSMILES,CanonicalSMILES,SMILES/JSON`;
+    const resp = await fetch(url);
+    if (resp.ok) {
+      const data = await resp.json();
+      const props = data?.PropertyTable?.Properties?.[0];
+      const smi = props?.IsomericSMILES || props?.CanonicalSMILES || props?.SMILES;
+      if (smi) return { smiles: smi, source: "PubChem" };
+    }
+  } catch (_) {
+    // Fall through to OPSIN
+  }
+
+  // 2. OPSIN Cambridge IUPAC Name-to-Structure service (CORS enabled)
+  try {
+    const opsinUrl = `https://opsin.ch.cam.ac.uk/opsin/${encodeURIComponent(q)}.json`;
+    const resp2 = await fetch(opsinUrl);
+    if (resp2.ok) {
+      const data2 = await resp2.json();
+      if (data2?.smiles) return { smiles: data2.smiles, source: "OPSIN IUPAC" };
+    }
+  } catch (_) {
+    // Ignore network error
+  }
+
+  throw new Error(`Could not resolve "${q}" via built-in library, PubChem, or OPSIN. Try drawing or pasting SMILES.`);
+}
+
+function getSolventBoilingPointC(solventName) {
+  const key = String(solventName || "").trim().toLowerCase();
+  if (key in SOLVENT_BOILING_POINTS_C) return SOLVENT_BOILING_POINTS_C[key];
+  return null;
+}
+
+function evaluateClause(rowVal, op, targetVal) {
+  const numRow = Number(rowVal);
+  const numTgt = Number(targetVal);
+  const bothNum = Number.isFinite(numRow) && Number.isFinite(numTgt) && String(targetVal).trim() !== "";
+  if (op === "=") return bothNum ? Math.abs(numRow - numTgt) < 1e-9 : String(rowVal) === String(targetVal);
+  if (op === "!=") return bothNum ? Math.abs(numRow - numTgt) >= 1e-9 : String(rowVal) !== String(targetVal);
+  if (op === ">=") return bothNum && numRow >= numTgt;
+  if (op === "<=") return bothNum && numRow <= numTgt;
+  if (op === ">") return bothNum && numRow > numTgt;
+  if (op === "<") return bothNum && numRow < numTgt;
+  return false;
+}
+
+function getRowSafetyCheck(row, spec, effParams) {
+  // 1. Custom exclusion rules
+  for (const rule of spec.constraints || []) {
+    const clauses = (rule.clauses || []).filter((c) => c.param && c.value !== "" && c.value !== undefined);
+    if (clauses.length > 0 && clauses.every((c) => row[c.param] !== undefined && evaluateClause(row[c.param], c.op || "=", c.value))) {
+      return { excluded: true, reason: rule.reason || "Custom exclusion rule", bpWarning: null };
+    }
+  }
+
+  // 2. Solvent boiling-point check
+  const bpMode = spec.boiling_guard_mode || "warn_only";
+  const solvParam = (effParams || spec.parameters || []).find((p) => p.kind === "chemical" && p.role === "solvent");
+  const tempParam = (effParams || spec.parameters || []).find(
+    (p) => p.kind === "numerical" && String(p.name || "").toLowerCase().startsWith("temp")
+  );
+  const tempC = tempParam ? Number(row[tempParam.name]) : Number(spec.default_temperature_c);
+  if (solvParam && Number.isFinite(tempC)) {
+    const sName = row[solvParam.name];
+    const bp = getSolventBoilingPointC(sName);
+    if (bp !== null) {
+      if (bpMode === "exclude_reflux" && tempC > bp + 5) {
+        return { excluded: true, reason: `${sName} (bp ${bp} °C) exceeded at ${tempC} °C`, bpWarning: null };
+      }
+      if (bpMode === "exclude_sealed" && tempC > bp + 45) {
+        return { excluded: true, reason: `${sName} (bp ${bp} °C) exceeds sealed-vial limit (${bp + 45} °C)`, bpWarning: null };
+      }
+      if (tempC > bp + 3) {
+        return {
+          excluded: false,
+          reason: null,
+          bpWarning: `${sName} bp ${bp} °C < ${tempC} °C (use sealed cap)`,
+        };
+      }
+    }
+  }
+  return { excluded: false, reason: null, bpWarning: null };
+}
+
+/**
+ * Generates an HTE Stock-Solution & Master-Mix Preparation Plan (+ dead-volume overage).
+ */
+function computeStockMasterMixPlan(pendingPlate, spec, options = {}) {
+  const overagePct = Number.isFinite(Number(options.overagePct)) ? Number(options.overagePct) : 15.0;
+  const targetDispenseUl = Number.isFinite(Number(options.targetDispenseUl)) ? Number(options.targetDispenseUl) : 50.0;
+  const overageFactor = 1.0 + Math.max(0, overagePct) / 100.0;
+
+  if (!pendingPlate || !pendingPlate.length) {
+    return { overagePct, targetDispenseUl, stockSolutions: [], wellPipetting: [] };
+  }
+
+  // Count how many non-solvent components sit in each well so stocks never exceed smallest solvent_volume_uL
+  const minWellVolUl = Math.min(...pendingPlate.map((w) => Number(w.solvent_volume_uL) || 500));
+  const nonSolvCount =
+    (spec.substrates || []).length +
+    (spec.parameters || []).filter((p) => p.kind === "chemical" && p.role !== "solvent").length;
+  const safePerComponentUl = Math.max(
+    10.0,
+    Math.min(targetDispenseUl, Math.floor((minWellVolUl * 0.8) / Math.max(nonSolvCount, 1)))
+  );
+
+  // Collect per-well component usage across the plate
+  const groups = new Map();
+  const perWellRecipes = pendingPlate.map((well) => ({
+    well,
+    recipe: computeWellRecipe(well, spec),
+  }));
+
+  perWellRecipes.forEach(({ well, recipe }) => {
+    recipe.forEach((it) => {
+      if (it.category === "Solvent") return;
+      const key = `${it.parameter}||${it.reagent}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          category: it.category,
+          parameter: it.parameter,
+          reagent: it.reagent,
+          smiles: it.smiles,
+          mw: it.mw,
+          usages: [],
+        });
+      }
+      groups.get(key).usages.push({
+        well_id: well.well_id,
+        mmol: it.mmol,
+        explicit_vol_uL: it.volume_uL,
+        loading: it.loading,
+      });
+    });
+  });
+
+  const stockSolutions = [];
+  const dispenseLookup = new Map(); // `${well_id}||${key}` -> dispense_uL
+  let vialCounter = 1;
+
+  groups.forEach((grp) => {
+    const minMmol = Math.min(...grp.usages.map((u) => u.mmol || 0));
+    if (minMmol <= 0) return;
+    // Choose stock molarity so the smallest loading uses `safePerComponentUl` µL (or user's explicit stock M)
+    const firstExplicit = grp.usages[0].explicit_vol_uL;
+    const baseUl = firstExplicit !== null && firstExplicit > 0 ? firstExplicit : safePerComponentUl;
+    const stockM = minMmol / (baseUl / 1000.0);
+
+    let sumDispenseUl = 0;
+    const wellDispenses = grp.usages.map((u) => {
+      const dUl = Number((((u.mmol || 0) / stockM) * 1000.0).toFixed(1));
+      sumDispenseUl += dUl;
+      dispenseLookup.set(`${u.well_id}||${grp.key}`, dUl);
+      return { well_id: u.well_id, dispense_uL: dUl };
+    });
+
+    const prepVolUl = sumDispenseUl * overageFactor;
+    const prepVolMl = prepVolUl / 1000.0;
+    const totalMmolPrep = stockM * prepVolMl;
+    const weighMg = grp.mw !== null ? Number((totalMmolPrep * grp.mw).toFixed(2)) : null;
+
+    stockSolutions.push({
+      stock_id: `S${String(vialCounter++).padStart(2, "0")}`,
+      parameter: grp.parameter,
+      reagent: grp.reagent,
+      well_count: grp.usages.length,
+      wells_list: wellDispenses.map((w) => w.well_id).join(", "),
+      dispense_per_well_uL:
+        new Set(wellDispenses.map((w) => w.dispense_uL)).size === 1
+          ? `${wellDispenses[0].dispense_uL} µL`
+          : wellDispenses.map((w) => `${w.well_id}:${w.dispense_uL}µL`).join(", "),
+      stock_molarity_m: Number(stockM.toFixed(4)),
+      prepare_volume_uL: Number(prepVolUl.toFixed(1)),
+      prepare_volume_mL: Number(prepVolMl.toFixed(3)),
+      weigh_mass_mg: weighMg,
+      mw_g_mol: grp.mw,
+    });
+  });
+
+  const stockIdByKey = new Map();
+  let idxCounter = 1;
+  groups.forEach((grp) => {
+    const minMmol = Math.min(...grp.usages.map((u) => u.mmol || 0));
+    if (minMmol > 0) {
+      stockIdByKey.set(grp.key, `S${String(idxCounter++).padStart(2, "0")}`);
+    }
+  });
+
+  const wellPipetting = perWellRecipes.map(({ well, recipe }) => {
+    let stockSumUl = 0;
+    const aliquots = [];
+    let solvItem = null;
+    recipe.forEach((it) => {
+      if (it.category === "Solvent") {
+        solvItem = it;
+        return;
+      }
+      const key = `${it.parameter}||${it.reagent}`;
+      const dUl = dispenseLookup.get(`${well.well_id}||${key}`) || 0;
+      const sId = stockIdByKey.get(key) || "";
+      stockSumUl += dUl;
+      aliquots.push(`${sId} ${it.reagent}: ${dUl} µL`);
+    });
+    const targetTotUl = Number(well.solvent_volume_uL) || 500;
+    const makeupUl = Number(Math.max(0, targetTotUl - stockSumUl).toFixed(1));
+    return {
+      well_id: well.well_id,
+      solvent: solvItem ? solvItem.reagent : "Neat/Buffer",
+      stock_aliquots: aliquots.join(" + "),
+      total_stock_uL: Number(stockSumUl.toFixed(1)),
+      neat_makeup_solvent_uL: makeupUl,
+      final_well_volume_uL: targetTotUl,
+    };
+  });
+
+  return { overagePct, targetDispenseUl: safePerComponentUl, stockSolutions, wellPipetting };
+}
+
+/**
+ * Analytical LC-MS / GC Internal-Standard Yield & Chiral HPLC Peak-Area / Eyring ΔΔG‡ Calculator.
+ */
+function computeYieldFromAreas(prodArea, isArea, isEquiv = 1.0, responseFactor = 1.0) {
+  const pa = parseFloat(prodArea);
+  const ia = parseFloat(isArea);
+  const eq = parseFloat(isEquiv) || 1.0;
+  const rf = parseFloat(responseFactor) || 1.0;
+  if (!Number.isFinite(pa) || !Number.isFinite(ia) || ia <= 0 || pa < 0) return null;
+  const yld = (pa / ia) * eq * rf * 100.0;
+  return Number(Math.min(100.0, Math.max(0.0, yld)).toFixed(2));
+}
+
+function computeChiralMetrics(majorInput, minorInput, temperatureC = 25.0) {
+  let maj = null;
+  let min = null;
+  if (typeof majorInput === "string" && majorInput.includes(":") && (minorInput === undefined || minorInput === "")) {
+    const parts = majorInput.split(":");
+    maj = parseFloat(parts[0]);
+    min = parseFloat(parts[1]);
+  } else {
+    maj = parseFloat(majorInput);
+    min = parseFloat(minorInput);
+  }
+  if (!Number.isFinite(maj) || !Number.isFinite(min) || maj < 0 || min < 0 || maj + min <= 0) {
+    return null;
+  }
+  const tot = maj + min;
+  const pMaj = (maj / tot) * 100.0;
+  const pMin = (min / tot) * 100.0;
+  const hi = Math.max(pMaj, pMin);
+  const lo = Math.min(pMaj, pMin);
+  const ee = hi - lo;
+  // Clamp extreme 100:0 to 99.95:0.05 for finite Eyring ΔΔG‡
+  const ratio = Math.min(hi, 99.95) / Math.max(lo, 0.05);
+  const tempK = (Number.isFinite(Number(temperatureC)) ? Number(temperatureC) : 25.0) + 273.15;
+  const R_KCAL = 0.001987204258;
+  const ddg = R_KCAL * tempK * Math.log(ratio);
+  return {
+    er_str: `${pMaj.toFixed(1)}:${pMin.toFixed(1)}`,
+    ee_pct: Number(ee.toFixed(2)),
+    signed_ee_pct: Number((pMaj - pMin).toFixed(2)),
+    ddg_kcal_mol: Number(ddg.toFixed(3)),
+  };
+}
+
 // --- Stoichiometry, Loading & Concentration -> Solvent Volume Helpers ---
 function parseNumericList(raw) {
   if (Array.isArray(raw)) {
@@ -750,6 +1184,11 @@ function enrichWellWithStoichiometryAndVolumes(rawRow, spec) {
 
   row.solvent_volume_uL = Number(solventVolUl.toFixed(1));
   row.solvent_volume_mL = Number((solventVolUl / 1000.0).toFixed(3));
+
+  const safety = getRowSafetyCheck(row, spec, effParams);
+  if (safety.bpWarning) {
+    row.bp_warning = safety.bpWarning;
+  }
 
   // Optional stock-solution liquid dispense volumes (µL) & makeup solvent (µL)
   let totalStockUl = 0.0;
@@ -1024,14 +1463,21 @@ function buildReactionSpace(spec) {
     }
   }
 
-  let totalCombos = 1;
-  encoders.forEach((e) => (totalCombos *= e.choices.length));
+  let rawTotalCombos = 1;
+  encoders.forEach((e) => (rawTotalCombos *= e.choices.length));
 
   const poolRows = [];
-  if (totalCombos <= 10000) {
+  let prunedCount = 0;
+  if (rawTotalCombos <= 12000) {
     const helper = (depth, current) => {
       if (depth === encoders.length) {
-        poolRows.push({ ...current });
+        const candidate = { ...current };
+        const check = getRowSafetyCheck(candidate, spec, effectiveParameters);
+        if (check.excluded) {
+          prunedCount++;
+          return;
+        }
+        poolRows.push(candidate);
         return;
       }
       const enc = encoders[depth];
@@ -1044,7 +1490,7 @@ function buildReactionSpace(spec) {
   } else {
     const seen = new Set();
     let guard = 0;
-    while (poolRows.length < 10000 && guard < 30000) {
+    while (poolRows.length < 10000 && guard < 35000) {
       guard++;
       const rec = {};
       encoders.forEach((e) => {
@@ -1053,10 +1499,22 @@ function buildReactionSpace(spec) {
       const k = encoders.map((e) => rec[e.name]).join("|");
       if (!seen.has(k)) {
         seen.add(k);
-        poolRows.push(rec);
+        const check = getRowSafetyCheck(rec, spec, effectiveParameters);
+        if (check.excluded) {
+          prunedCount++;
+        } else {
+          poolRows.push(rec);
+        }
       }
     }
   }
+
+  if (poolRows.length === 0) {
+    throw new Error(
+      "All reaction combinations were excluded by your boiling-point or incompatibility rules! Relax at least one constraint."
+    );
+  }
+  const totalCombos = poolRows.length;
 
   const encodeRow = (row) => {
     const fp = [];
@@ -1078,6 +1536,8 @@ function buildReactionSpace(spec) {
     effectiveParameters,
     encoders,
     paramSlices,
+    rawTotalCombos,
+    prunedCount,
     totalCombos,
     poolRows,
     poolFeats,
@@ -1551,16 +2011,25 @@ window.RxnOptEngine = {
   CHEMICAL_ROLES,
   SUBSTRATE_ROLES,
   NUMERICAL_CONDITION_PRESETS,
+  SOLVENT_BOILING_POINTS_C,
   REAGENT_PRESETS,
   STARTER_TEMPLATES,
   initRDKitEngine,
   getMolecularWeight,
   renderMoleculeSVG,
+  smilesToMolblock,
+  canonicalizeSmiles,
+  resolveNameOrCasToSmiles,
+  getSolventBoilingPointC,
+  getRowSafetyCheck,
   parseNumericList,
   slugLoadingColName,
   getEffectiveParameters,
   enrichWellWithStoichiometryAndVolumes,
   computeWellRecipe,
+  computeStockMasterMixPlan,
+  computeYieldFromAreas,
+  computeChiralMetrics,
   buildReactionSpace,
   proposeNextBatch,
   formatPlateWells,
