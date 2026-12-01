@@ -60,6 +60,34 @@ function showAlert(msg) {
   el.classList.remove("hidden");
 }
 
+function applyTheme(theme) {
+  const isDark = theme === "dark";
+  document.body.setAttribute("data-theme", isDark ? "dark" : "light");
+  const ic = document.getElementById("theme-icon");
+  const lb = document.getElementById("theme-label");
+  if (ic) ic.innerHTML = isDark ? "&#9728;&#65039;" : "&#127769;";
+  if (lb) lb.textContent = isDark ? "Daylight" : "Dark Lab";
+  try {
+    localStorage.setItem("rxnopt_studio_theme", isDark ? "dark" : "light");
+  } catch (_) {}
+}
+
+function initTheme() {
+  let saved = "light";
+  try {
+    saved = localStorage.getItem("rxnopt_studio_theme") || "light";
+  } catch (_) {}
+  applyTheme(saved);
+  const btn = document.getElementById("btn-theme-toggle");
+  if (btn) {
+    btn.addEventListener("click", () => {
+      const next = document.body.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      applyTheme(next);
+      if (state.activeCampaign) renderActiveCampaign();
+    });
+  }
+}
+
 function switchTab(tabName) {
   showAlert("");
   document.querySelectorAll(".step-tab").forEach((b) => {
@@ -948,27 +976,58 @@ function renderActiveCampaign() {
 function renderWellGrid(camp) {
   const wrap = document.getElementById("well-grid-container");
   const { rows, cols } = camp.plate_dimensions;
-  const grid = document.createElement("div");
-  grid.className = "well-grid";
-  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(44px, 1fr))`;
+  const chassis = document.createElement("div");
+  chassis.className = "hte-rack-chassis";
+
+  const colHdr = document.createElement("div");
+  colHdr.className = "hte-col-headers";
+  colHdr.style.gridTemplateColumns = `repeat(${cols}, minmax(44px, 1fr))`;
+  for (let c = 1; c <= cols; c++) {
+    const cl = document.createElement("div");
+    cl.className = "hte-col-lbl";
+    cl.textContent = String(c).padStart(2, "0");
+    colHdr.appendChild(cl);
+  }
+  chassis.appendChild(colHdr);
 
   const byWell = new Map();
   camp.pending_plate.forEach((row, idx) => byWell.set(row.well_id, { row, idx }));
 
   const firstObj = camp.spec.objectives[0].name;
   const predKey = `pred_${firstObj}_mean`;
+  const predValues = camp.pending_plate.map((r) => r[predKey]).filter((v) => v != null && Number.isFinite(Number(v)));
+  const highThreshold =
+    predValues.length >= 3
+      ? Math.min(...predValues) + 0.65 * (Math.max(...predValues) - Math.min(...predValues))
+      : Infinity;
 
   for (let r = 0; r < rows; r++) {
     const rLet = String.fromCharCode(65 + r);
+    const rowLine = document.createElement("div");
+    rowLine.className = "hte-row-line";
+
+    const rLbl = document.createElement("div");
+    rLbl.className = "hte-row-lbl";
+    rLbl.textContent = rLet;
+    rowLine.appendChild(rLbl);
+
+    const grid = document.createElement("div");
+    grid.className = "well-grid";
+    grid.style.gridTemplateColumns = `repeat(${cols}, minmax(44px, 1fr))`;
+
     for (let c = 1; c <= cols; c++) {
       const wId = `${rLet}${String(c).padStart(2, "0")}`;
       const cell = document.createElement("div");
       const hit = byWell.get(wId);
       if (hit) {
-        cell.className = `well-cell active-well ${hit.idx === state.selectedWellIndex ? "selected-well" : ""}`;
         const predVal = hit.row[predKey];
+        const isHigh = predVal != null && Number(predVal) >= highThreshold;
+        cell.className = `well-cell active-well ${isHigh ? "well-tier-high" : ""} ${
+          hit.idx === state.selectedWellIndex ? "selected-well" : ""
+        }`;
         const volTxt = hit.row.solvent_volume_uL != null ? `${Number(hit.row.solvent_volume_uL).toFixed(0)}µL` : "";
-        const warnIcon = hit.row.bp_warning ? " ⚠️" : "";
+        const warnIcon = hit.row.bp_warning ? "⚠" : "";
+        cell.title = `${wId}: ${camp.spec.parameters.map((p) => `${p.name}=${hit.row[p.name]}`).join(", ")}`;
         cell.innerHTML = `
           <div>${wId}${warnIcon}</div>
           <div class="well-pred">${predVal !== undefined && predVal !== null ? `~${Number(predVal).toFixed(0)}%` : volTxt}</div>
@@ -984,9 +1043,20 @@ function renderWellGrid(camp) {
       }
       grid.appendChild(cell);
     }
+    rowLine.appendChild(grid);
+    chassis.appendChild(rowLine);
   }
+
+  const legend = document.createElement("div");
+  legend.className = "plate-legend";
+  legend.innerHTML = `
+    <span>&#9679; <strong style="color:#3b82f6">Sapphire:</strong> Active HTE Well &nbsp;&bull;&nbsp; &#9679; <strong style="color:#10b981">Emerald:</strong> Top GP-Predicted Tier &nbsp;&bull;&nbsp; <strong style="color:#eab308">&#9711; Gold Ring:</strong> Selected</span>
+    <span>${camp.pending_plate.length} / ${rows * cols} wells occupied</span>
+  `;
+
   wrap.innerHTML = "";
-  wrap.appendChild(grid);
+  wrap.appendChild(chassis);
+  wrap.appendChild(legend);
 }
 
 async function renderWellInspector(camp, idx) {
@@ -1259,33 +1329,100 @@ function renderAnalytics(camp) {
     </div>
   `;
 
+  const isDark = document.body.getAttribute("data-theme") === "dark";
+  const txtCol = isDark ? "#e2e8f0" : "#0f172a";
+  const gridCol = isDark ? "rgba(148,163,184,0.16)" : "#e2e8f0";
+  const chartBg = isDark ? "#172033" : "#f8fafc";
+
   const chartBox = document.getElementById("progress-chart");
   const pts = camp.round_summary.map((r) => ({
     r: r.round,
     y: Number(r[`cumulative_best_${firstObj}`]),
   }));
   const maxY = Math.max(100, ...pts.map((p) => p.y));
-  const w = 440, h = 160, pad = 32;
-  const poly = pts
-    .map((p, i) => {
-      const x = pts.length === 1 ? w / 2 : pad + (i / (pts.length - 1)) * (w - 2 * pad);
-      const y = h - pad - (p.y / maxY) * (h - 2 * pad);
-      return `${x},${y}`;
-    })
-    .join(" ");
-  const circles = pts
-    .map((p, i) => {
-      const x = pts.length === 1 ? w / 2 : pad + (i / (pts.length - 1)) * (w - 2 * pad);
-      const y = h - pad - (p.y / maxY) * (h - 2 * pad);
-      return `<circle cx="${x}" cy="${y}" r="5" fill="#2563eb" /><text x="${x}" y="${y - 9}" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">R${p.r}: ${p.y.toFixed(1)}</text>`;
-    })
+  const w = 460, h = 175, pad = 34;
+  const coords = pts.map((p, i) => ({
+    r: p.r,
+    val: p.y,
+    x: pts.length === 1 ? w / 2 : pad + (i / (pts.length - 1)) * (w - 2 * pad),
+    y: h - pad - (p.y / maxY) * (h - 2 * pad),
+  }));
+  const poly = coords.map((c) => `${c.x},${c.y}`).join(" ");
+  const areaPath =
+    coords.length > 1
+      ? `M ${coords[0].x},${h - pad} L ` +
+        coords.map((c) => `${c.x},${c.y}`).join(" L ") +
+        ` L ${coords[coords.length - 1].x},${h - pad} Z`
+      : "";
+  const circles = coords
+    .map(
+      (c) =>
+        `<circle cx="${c.x}" cy="${c.y}" r="5.5" fill="#4f46e5" stroke="#ffffff" stroke-width="2" />` +
+        `<text x="${c.x}" y="${c.y - 10}" text-anchor="middle" font-size="11" font-family="JetBrains Mono, monospace" font-weight="700" fill="${txtCol}">R${c.r}: ${c.val.toFixed(1)}</text>`
+    )
     .join("");
   chartBox.innerHTML = `
-    <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:160px;background:#f8fafc;border-radius:8px;border:1px solid #e2e8f0">
-      <polyline fill="none" stroke="#2563eb" stroke-width="3" points="${poly}" />
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:175px;background:${chartBg};border-radius:11px;border:1px solid ${gridCol}">
+      <defs>
+        <linearGradient id="trajGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#4f46e5" stop-opacity="0.32" />
+          <stop offset="100%" stop-color="#4f46e5" stop-opacity="0.0" />
+        </linearGradient>
+      </defs>
+      <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}" stroke="${gridCol}" />
+      <line x1="${pad}" y1="${h / 2}" x2="${w - pad}" y2="${h / 2}" stroke="${gridCol}" stroke-dasharray="3,3" />
+      ${areaPath ? `<path d="${areaPath}" fill="url(#trajGrad)" />` : ""}
+      <polyline fill="none" stroke="#4f46e5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="${poly}" />
       ${circles}
     </svg>
   `;
+
+  const paretoCard = document.getElementById("pareto-card");
+  if (paretoCard) {
+    if (camp.spec.objectives.length >= 2 && camp.history && camp.history.length >= 2) {
+      paretoCard.classList.remove("hidden");
+      const o1 = camp.spec.objectives[0].name;
+      const o2 = camp.spec.objectives[1].name;
+      const pw = 560, ph = 210, pxPad = 48, pyPad = 32;
+      const xs = camp.history.map((r) => Number(r[o1]) || 0);
+      const ys = camp.history.map((r) => Number(r[o2]) || 0);
+      const minX = Math.min(0, ...xs), maxX = Math.max(100, ...xs);
+      const minY = Math.min(0, ...ys), maxY2 = Math.max(100, ...ys);
+      const mapX = (v) => pxPad + ((v - minX) / Math.max(maxX - minX, 1e-6)) * (pw - 2 * pxPad);
+      const mapY = (v) => ph - pyPad - ((v - minY) / Math.max(maxY2 - minY, 1e-6)) * (ph - 2 * pyPad);
+
+      const paretoSet = new Set(
+        (camp.pareto_front || []).map((r) => `${r.round}_${r.well_id}_${r[o1]}_${r[o2]}`)
+      );
+      const pSorted = (camp.pareto_front || []).slice().sort((a, b) => Number(a[o1]) - Number(b[o1]));
+      const pLine = pSorted.map((r) => `${mapX(Number(r[o1]))},${mapY(Number(r[o2]))}`).join(" ");
+
+      const dots = camp.history
+        .map((r) => {
+          const isP = paretoSet.has(`${r.round}_${r.well_id}_${r[o1]}_${r[o2]}`);
+          const cx = mapX(Number(r[o1])), cy = mapY(Number(r[o2]));
+          return `<circle cx="${cx}" cy="${cy}" r="${isP ? 6.5 : 4.5}" fill="${
+            isP ? "#10b981" : "#6366f1"
+          }" fill-opacity="${isP ? 0.95 : 0.55}" stroke="#ffffff" stroke-width="1.5"><title>R${r.round} ${
+            r.well_id
+          }: ${o1}=${r[o1]}, ${o2}=${r[o2]}</title></circle>`;
+        })
+        .join("");
+
+      document.getElementById("pareto-chart").innerHTML = `
+        <svg viewBox="0 0 ${pw} ${ph}" style="width:100%;height:210px;background:${chartBg};border-radius:11px;border:1px solid ${gridCol}">
+          <line x1="${pxPad}" y1="${ph - pyPad}" x2="${pw - pxPad}" y2="${ph - pyPad}" stroke="${gridCol}" />
+          <line x1="${pxPad}" y1="${pyPad}" x2="${pxPad}" y2="${ph - pyPad}" stroke="${gridCol}" />
+          ${pSorted.length > 1 ? `<polyline fill="none" stroke="#10b981" stroke-width="2.2" stroke-dasharray="5,3" points="${pLine}" />` : ""}
+          ${dots}
+          <text x="${pw / 2}" y="${ph - 8}" text-anchor="middle" font-size="11" font-weight="600" fill="${txtCol}">${escapeAttr(o1)} &rarr;</text>
+          <text x="14" y="${ph / 2}" transform="rotate(-90 14,${ph / 2})" text-anchor="middle" font-size="11" font-weight="600" fill="${txtCol}">${escapeAttr(o2)} &rarr;</text>
+        </svg>
+      `;
+    } else {
+      paretoCard.classList.add("hidden");
+    }
+  }
 
   const impBox = document.getElementById("importance-bars");
   if (camp.parameter_importance && camp.parameter_importance.length) {
@@ -1328,6 +1465,7 @@ function renderGenericTable(tableId, records) {
 
 // --- Event Bindings ---
 async function initApp() {
+  initTheme();
   const res = await fetch("/api/presets");
   const data = await res.json();
   state.presets = data.reagent_presets;

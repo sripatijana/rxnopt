@@ -21,10 +21,18 @@
     <!-- Left Sidebar -->
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-icon">⚗️</div>
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 20.5 7 20.5 17 12 22 3.5 17 3.5 7 12 2"></polygon>
+            <circle cx="12" cy="12" r="3.2" fill="rgba(255,255,255,0.28)"></circle>
+            <line x1="12" y1="2" x2="12" y2="8.8"></line>
+            <line x1="20.5" y1="17" x2="14.8" y2="13.6"></line>
+            <line x1="3.5" y1="17" x2="9.2" y2="13.6"></line>
+          </svg>
+        </div>
         <div>
           <div class="brand-title">RxnOpt Studio</div>
-          <div class="brand-sub">Bayesian HTE Optimizer</div>
+          <div class="brand-sub">AI Reaction &amp; HTE Intelligence</div>
         </div>
       </div>
 
@@ -57,9 +65,12 @@
             <span class="step-num">3</span> ML Insights &amp; Best Conditions
           </button>
         </div>
-        <div style="display:flex;align-items:center;gap:8px">
-          <span id="rdkit-status" class="campaign-badge" style="background:#f1f5f9;color:#475569">Loading RDKit WASM...</span>
+        <div class="status-cluster">
+          <span id="rdkit-status" class="campaign-badge"><span class="status-dot"></span> Loading RDKit WASM...</span>
           <div id="active-campaign-badge" class="campaign-badge hidden"></div>
+          <button id="btn-theme-toggle" type="button" class="theme-toggle" title="Switch between Daylight and Dark Lab theme">
+            <span id="theme-icon">&#127769;</span> <span id="theme-label">Dark Lab</span>
+          </button>
         </div>
       </header>
 
@@ -372,6 +383,12 @@
               <p class="muted-small">Relative influence of each chemical, stoichiometric, and process parameter learned by the Gaussian Process surrogate.</p>
               <div id="importance-bars" class="importance-bars mt-16"></div>
             </div>
+          </div>
+
+          <div id="pareto-card" class="card mt-20 hidden">
+            <h3>Multi-Objective Pareto Frontier</h3>
+            <p class="muted-small">Non-dominated Pareto-optimal reactions (emerald) maximizing simultaneous objectives vs. explored space.</p>
+            <div id="pareto-chart" class="mt-12"></div>
           </div>
 
           <div class="card mt-20">
