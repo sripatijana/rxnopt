@@ -1,12 +1,109 @@
-"""Curated common lab reagent SMILES libraries and starter reaction templates for the UI."""
+"""Curated common lab reagent SMILES libraries, stoichiometry roles, numerical presets, and starter templates."""
 
 from __future__ import annotations
+
+CHEMICAL_ROLES: list[dict[str, str]] = [
+    {"value": "catalyst", "label": "Catalyst", "defaultUnit": "mol%", "defaultLoading": "5.0"},
+    {"value": "ligand", "label": "Ligand", "defaultUnit": "mol%", "defaultLoading": "10.0"},
+    {"value": "photocatalyst", "label": "Photocatalyst", "defaultUnit": "mol%", "defaultLoading": "2.0"},
+    {"value": "base", "label": "Base", "defaultUnit": "equiv", "defaultLoading": "1.5"},
+    {"value": "reactant", "label": "Substrate / Coupling Partner", "defaultUnit": "equiv", "defaultLoading": "1.5"},
+    {"value": "additive", "label": "Additive / Co-catalyst", "defaultUnit": "equiv", "defaultLoading": "0.5"},
+    {"value": "solvent", "label": "Solvent (Volume from Conc.)", "defaultUnit": "vol", "defaultLoading": ""},
+]
+
+SUBSTRATE_ROLES: list[dict[str, str]] = [
+    {"value": "limiting_substrate", "label": "Limiting Substrate (1.0 equiv)", "defaultUnit": "equiv", "defaultLoading": "1.0"},
+    {"value": "reactant_partner", "label": "Reactant / Coupling Partner", "defaultUnit": "equiv", "defaultLoading": "1.5"},
+    {"value": "third_component", "label": "3rd Component / Radical Trap", "defaultUnit": "equiv", "defaultLoading": "2.0"},
+    {"value": "metal_precursor", "label": "Fixed Metal Precursor / Co-cat.", "defaultUnit": "mol%", "defaultLoading": "5.0"},
+    {"value": "additive_fixed", "label": "Fixed Additive / Oxidant", "defaultUnit": "equiv", "defaultLoading": "1.0"},
+    {"value": "internal_standard", "label": "Internal Standard", "defaultUnit": "equiv", "defaultLoading": "0.25"},
+]
+
+NUMERICAL_CONDITION_PRESETS: dict[str, dict[str, object]] = {
+    "temperature_c": {
+        "label": "Temperature (°C)",
+        "name": "temperature_c",
+        "unit": "°C",
+        "values": [40, 60, 80, 100],
+    },
+    "time_h": {
+        "label": "Reaction Time (h)",
+        "name": "time_h",
+        "unit": "h",
+        "values": [6, 12, 18, 24],
+    },
+    "concentration_m": {
+        "label": "Concentration (M → Auto Solvent Vol)",
+        "name": "concentration_m",
+        "unit": "M",
+        "values": [0.05, 0.10, 0.20],
+    },
+    "solvent_volume_ul": {
+        "label": "Direct Solvent Volume (µL)",
+        "name": "solvent_volume_ul",
+        "unit": "µL",
+        "values": [250, 500, 1000],
+    },
+    "catalyst_mol_pct": {
+        "label": "Catalyst Loading (mol%)",
+        "name": "catalyst_mol_pct",
+        "unit": "mol%",
+        "values": [2.5, 5.0, 10.0],
+    },
+    "ligand_mol_pct": {
+        "label": "Ligand Loading (mol%)",
+        "name": "ligand_mol_pct",
+        "unit": "mol%",
+        "values": [5.0, 10.0, 15.0],
+    },
+    "base_equiv": {
+        "label": "Base Equivalents (equiv)",
+        "name": "base_equiv",
+        "unit": "equiv",
+        "values": [1.0, 1.5, 2.0, 3.0],
+    },
+    "reagent_equiv": {
+        "label": "Partner / Reagent Equivalents (equiv)",
+        "name": "reagent_equiv",
+        "unit": "equiv",
+        "values": [1.0, 1.5, 2.0],
+    },
+    "wavelength_nm": {
+        "label": "LED Wavelength (nm)",
+        "name": "wavelength_nm",
+        "unit": "nm",
+        "values": [390, 427, 456, 525],
+    },
+    "light_intensity_pct": {
+        "label": "Light Intensity (%)",
+        "name": "light_intensity_pct",
+        "unit": "%",
+        "values": [25, 50, 100],
+    },
+    "current_ma": {
+        "label": "Electrochemical Current (mA)",
+        "name": "current_ma",
+        "unit": "mA",
+        "values": [2.0, 5.0, 10.0],
+    },
+    "stir_rpm": {
+        "label": "Stirring Rate (rpm)",
+        "name": "stir_rpm",
+        "unit": "rpm",
+        "values": [400, 700, 1000],
+    },
+}
 
 REAGENT_PRESETS: dict[str, dict[str, str]] = {
     "common_solvents": {
         "THF": "C1CCOC1",
+        "MTBE": "COC(C)(C)C",
+        "CPME": "COC1CCCC1",
         "1,4-Dioxane": "O1CCOCC1",
         "Toluene": "Cc1ccccc1",
+        "PhCF3": "FC(F)(F)c1ccccc1",
         "MeCN": "CC#N",
         "DMF": "CN(C)C=O",
         "DMSO": "CS(=O)C",
@@ -14,14 +111,17 @@ REAGENT_PRESETS: dict[str, dict[str, str]] = {
         "t-AmOH": "CCC(C)(C)O",
     },
     "common_bases": {
-        "Et3N": "CCN(CC)CC",
-        "DIPEA": "CCN(C(C)C)C(C)C",
-        "DBU": "N1=C2CCCCN2CCC1",
-        "BTMG": "CN(C)C(=NC(C)(C)C)N(C)C",
-        "K2CO3": "C(=O)([O-])[O-].[K+].[K+]",
         "Cs2CO3": "C(=O)([O-])[O-].[Cs+].[Cs+]",
-        "KOtBu": "CC(C)(C)[O-].[K+]",
+        "K2CO3": "C(=O)([O-])[O-].[K+].[K+]",
+        "KOAc": "CC(=O)[O-].[K+]",
+        "CsOAc": "CC(=O)[O-].[Cs+]",
         "K3PO4": "[O-]P(=O)([O-])[O-].[K+].[K+].[K+]",
+        "KOtBu": "CC(C)(C)[O-].[K+]",
+        "BTMG": "CN(C)C(=NC(C)(C)C)N(C)C",
+        "DBU": "N1=C2CCCCN2CCC1",
+        "DIPEA": "CCN(C(C)C)C(C)C",
+        "Et3N": "CCN(CC)CC",
+        "DABCO": "C1CN2CCN1CC2",
     },
     "phosphine_ligands": {
         "BrettPhos": "COc1ccc(OC)c(c2ccccc2P(C2CCCCC2)C2CCCCC2)c1-c1c(C(C)C)cc(C(C)C)cc1C(C)C",
@@ -33,6 +133,12 @@ REAGENT_PRESETS: dict[str, dict[str, str]] = {
         "PPh3": "c1ccc(P(c2ccccc2)c2ccccc2)cc1",
         "PCy3": "C1CCC(P(C2CCCCC2)C2CCCCC2)CC1",
     },
+    "chiral_box_and_nhc_catalysts": {
+        "iPr-BiOx": "CC(C)[C@H]1COC(C2=N[C@@H](C(C)C)CO2)=N1",
+        "tBu-BOX": "CC(C)(C)[C@H]1COC(C([C@@H]2COC(=N2)C(C)(C)C)(C)C)=N1",
+        "Indane-Triazolium": "Fc1c(F)c(F)c(-n2c[n+]3c(n2)CO[C@H]2Cc4ccccc4[C@H]23)c(F)c1F",
+        "Chiral-Thiazolium-C7": "C[C@H](c1ccccc1)c1cccc([C@H](C)c2ccccc2)c1-[n+]1csc2c1CCCCC2",
+    },
     "organic_photocatalysts": {
         "4CzIPN": "N#Cc1c(-n2c3ccccc3c3ccccc32)c(C#N)c(-n2c3ccccc3c3ccccc32)c(-n2c3ccccc3c3ccccc32)c1-n1c2ccccc2c2ccccc21",
         "Eosin_Y_neutral": "O=C1OC2(c3ccccc31)c1cc(Br)c(O)c(Br)c1Oc1c(Br)c(O)c(Br)cc12",
@@ -42,104 +148,94 @@ REAGENT_PRESETS: dict[str, dict[str, str]] = {
 }
 
 STARTER_TEMPLATES: dict[str, dict[str, object]] = {
-    "blank_custom": {
-        "label": "Blank Custom Reaction",
-        "name": "my_reaction_campaign",
-        "plate_format": 24,
-        "batch_size": 12,
-        "parameters": [
-            {
-                "name": "catalyst_or_ligand",
-                "kind": "chemical",
-                "role": "ligand",
-                "items": [
-                    {"name": "PPh3", "smiles": "c1ccc(P(c2ccccc2)c2ccccc2)cc1"},
-                    {"name": "PCy3", "smiles": "C1CCC(P(C2CCCCC2)C2CCCCC2)CC1"},
-                ],
-            },
-            {
-                "name": "solvent",
-                "kind": "chemical",
-                "role": "solvent",
-                "items": [
-                    {"name": "THF", "smiles": "C1CCOC1"},
-                    {"name": "Toluene", "smiles": "Cc1ccccc1"},
-                    {"name": "MeCN", "smiles": "CC#N"},
-                ],
-            },
-            {
-                "name": "temperature_c",
-                "kind": "numerical",
-                "unit": "°C",
-                "values": [40, 70, 100],
-            },
-        ],
-        "objectives": [
-            {
-                "name": "yield_pct",
-                "direction": "maximize",
-                "low": 0.0,
-                "high": 100.0,
-                "target_threshold": 90.0,
-            }
-        ],
-    },
     "cn_cross_coupling": {
-        "label": "C–N Cross-Coupling (Yield + Selectivity)",
+        "label": "C–N Cross-Coupling (Stoichiometry + Conc. + Time + Temp)",
         "name": "buchwald_hartwig_hte",
         "plate_format": 24,
         "batch_size": 12,
+        "substrate_mmol": 0.10,
+        "default_concentration_m": 0.10,
+        "default_time_h": 18.0,
+        "default_temperature_c": 80.0,
+        "substrates": [
+            {
+                "name": "4-Bromoanisole (1a)",
+                "role": "limiting_substrate",
+                "smiles": "COc1ccc(Br)cc1",
+                "loading": "1.0",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
+            },
+            {
+                "name": "Morpholine (2a)",
+                "role": "reactant_partner",
+                "smiles": "C1COCCN1",
+                "loading": "1.2",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
+            },
+        ],
         "parameters": [
             {
                 "name": "ligand",
                 "kind": "chemical",
                 "role": "ligand",
+                "loading": "5.0",
+                "loading_unit": "mol%",
+                "stock_molarity_m": "",
                 "items": [
-                    {
-                        "name": "BrettPhos",
-                        "smiles": "COc1ccc(OC)c(c2ccccc2P(C2CCCCC2)C2CCCCC2)c1-c1c(C(C)C)cc(C(C)C)cc1C(C)C",
-                    },
-                    {
-                        "name": "XPhos",
-                        "smiles": "CC(C)c1cc(C(C)C)c(-c2ccccc2P(C2CCCCC2)C2CCCCC2)c(C(C)C)c1",
-                    },
-                    {
-                        "name": "RuPhos",
-                        "smiles": "CC(C)Oc1cccc(OC(C)C)c1-c1ccccc1P(C1CCCCC1)C1CCCCC1",
-                    },
-                    {
-                        "name": "SPhos",
-                        "smiles": "COc1cccc(OC)c1-c1ccccc1P(C1CCCCC1)C1CCCCC1",
-                    },
-                    {"name": "PPh3", "smiles": "c1ccc(P(c2ccccc2)c2ccccc2)cc1"},
+                    {"name": "BrettPhos", "smiles": REAGENT_PRESETS["phosphine_ligands"]["BrettPhos"]},
+                    {"name": "XPhos", "smiles": REAGENT_PRESETS["phosphine_ligands"]["XPhos"]},
+                    {"name": "RuPhos", "smiles": REAGENT_PRESETS["phosphine_ligands"]["RuPhos"]},
+                    {"name": "SPhos", "smiles": REAGENT_PRESETS["phosphine_ligands"]["SPhos"]},
+                    {"name": "PPh3", "smiles": REAGENT_PRESETS["phosphine_ligands"]["PPh3"]},
                 ],
             },
             {
                 "name": "base",
                 "kind": "chemical",
                 "role": "base",
+                "loading": "1.5",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
                 "items": [
                     {"name": "BTMG", "smiles": "CN(C)C(=NC(C)(C)C)N(C)C"},
                     {"name": "DBU", "smiles": "N1=C2CCCCN2CCC1"},
                     {"name": "KOtBu", "smiles": "CC(C)(C)[O-].[K+]"},
+                    {"name": "Cs2CO3", "smiles": "C(=O)([O-])[O-].[Cs+].[Cs+]"},
                 ],
             },
             {
                 "name": "solvent",
                 "kind": "chemical",
                 "role": "solvent",
+                "loading": "",
+                "loading_unit": "vol",
+                "stock_molarity_m": "",
                 "items": [
                     {"name": "1,4-Dioxane", "smiles": "O1CCOCC1"},
                     {"name": "Toluene", "smiles": "Cc1ccccc1"},
                     {"name": "t-AmOH", "smiles": "CCC(C)(C)O"},
-                    {"name": "DMF", "smiles": "CN(C)C=O"},
+                    {"name": "THF", "smiles": "C1CCOC1"},
                 ],
             },
             {
                 "name": "temperature_c",
                 "kind": "numerical",
                 "unit": "°C",
-                "values": [60, 80, 100, 120],
+                "values": [60, 80, 100],
+            },
+            {
+                "name": "time_h",
+                "kind": "numerical",
+                "unit": "h",
+                "values": [6, 16, 24],
+            },
+            {
+                "name": "concentration_m",
+                "kind": "numerical",
+                "unit": "M",
+                "values": [0.05, 0.10, 0.20],
             },
         ],
         "objectives": [
@@ -159,16 +255,153 @@ STARTER_TEMPLATES: dict[str, dict[str, object]] = {
             },
         ],
     },
+    "asymmetric_catalysis": {
+        "label": "Asymmetric Catalysis (Yield + % ee, Multi-Component)",
+        "name": "asymmetric_catalysis_opt",
+        "plate_format": 24,
+        "batch_size": 12,
+        "substrate_mmol": 0.10,
+        "default_concentration_m": 0.10,
+        "default_time_h": 18.0,
+        "default_temperature_c": 60.0,
+        "substrates": [
+            {
+                "name": "Benzaldehyde (1a)",
+                "role": "limiting_substrate",
+                "smiles": "O=Cc1ccccc1",
+                "loading": "1.0",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
+            },
+            {
+                "name": "Styrene (2a)",
+                "role": "reactant_partner",
+                "smiles": "C=Cc1ccccc1",
+                "loading": "1.5",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
+            },
+            {
+                "name": "Ethyl bromodifluoroacetate (3a)",
+                "role": "third_component",
+                "smiles": "CCOC(=O)C(F)(F)Br",
+                "loading": "2.0",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
+            },
+        ],
+        "parameters": [
+            {
+                "name": "chiral_catalyst",
+                "kind": "chemical",
+                "role": "catalyst",
+                "loading": "5.0, 10.0",
+                "loading_unit": "mol%",
+                "stock_molarity_m": "",
+                "items": [
+                    {"name": k, "smiles": v}
+                    for k, v in REAGENT_PRESETS["chiral_box_and_nhc_catalysts"].items()
+                ],
+            },
+            {
+                "name": "base",
+                "kind": "chemical",
+                "role": "base",
+                "loading": "1.5",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
+                "items": [
+                    {"name": "Cs2CO3", "smiles": "C(=O)([O-])[O-].[Cs+].[Cs+]"},
+                    {"name": "K2CO3", "smiles": "C(=O)([O-])[O-].[K+].[K+]"},
+                    {"name": "KOAc", "smiles": "CC(=O)[O-].[K+]"},
+                    {"name": "DBU", "smiles": "N1=C2CCCCN2CCC1"},
+                ],
+            },
+            {
+                "name": "solvent",
+                "kind": "chemical",
+                "role": "solvent",
+                "loading": "",
+                "loading_unit": "vol",
+                "stock_molarity_m": "",
+                "items": [
+                    {"name": "MTBE", "smiles": "COC(C)(C)C"},
+                    {"name": "CPME", "smiles": "COC1CCCC1"},
+                    {"name": "Toluene", "smiles": "Cc1ccccc1"},
+                    {"name": "THF", "smiles": "C1CCOC1"},
+                ],
+            },
+            {
+                "name": "temperature_c",
+                "kind": "numerical",
+                "unit": "°C",
+                "values": [40, 60, 70],
+            },
+            {
+                "name": "time_h",
+                "kind": "numerical",
+                "unit": "h",
+                "values": [18, 24, 30],
+            },
+            {
+                "name": "concentration_m",
+                "kind": "numerical",
+                "unit": "M",
+                "values": [0.05, 0.10, 0.20],
+            },
+        ],
+        "objectives": [
+            {
+                "name": "yield_pct",
+                "direction": "maximize",
+                "low": 0.0,
+                "high": 100.0,
+                "target_threshold": 80.0,
+            },
+            {
+                "name": "ee_pct",
+                "direction": "maximize",
+                "low": 0.0,
+                "high": 100.0,
+                "target_threshold": 94.0,
+            },
+        ],
+    },
     "photoredox_screen": {
         "label": "Photoredox Catalysis HTE Screen",
         "name": "photoredox_discovery",
         "plate_format": 24,
         "batch_size": 12,
+        "substrate_mmol": 0.05,
+        "default_concentration_m": 0.10,
+        "default_time_h": 16.0,
+        "default_temperature_c": 25.0,
+        "substrates": [
+            {
+                "name": "Limiting Substrate (1a)",
+                "role": "limiting_substrate",
+                "smiles": "O=C(O)C1CCN(C(=O)OC(C)(C)C)CC1",
+                "loading": "1.0",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
+            },
+            {
+                "name": "Radical Acceptor (2a)",
+                "role": "reactant_partner",
+                "smiles": "C=CC(=O)OCC",
+                "loading": "1.5",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
+            },
+        ],
         "parameters": [
             {
                 "name": "photocatalyst",
                 "kind": "chemical",
-                "role": "catalyst",
+                "role": "photocatalyst",
+                "loading": "2.0",
+                "loading_unit": "mol%",
+                "stock_molarity_m": "",
                 "items": [
                     {"name": k, "smiles": v}
                     for k, v in REAGENT_PRESETS["organic_photocatalysts"].items()
@@ -178,6 +411,9 @@ STARTER_TEMPLATES: dict[str, dict[str, object]] = {
                 "name": "base",
                 "kind": "chemical",
                 "role": "base",
+                "loading": "1.5",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
                 "items": [
                     {"name": "DIPEA", "smiles": "CCN(C(C)C)C(C)C"},
                     {"name": "DBU", "smiles": "N1=C2CCCCN2CCC1"},
@@ -188,6 +424,9 @@ STARTER_TEMPLATES: dict[str, dict[str, object]] = {
                 "name": "solvent",
                 "kind": "chemical",
                 "role": "solvent",
+                "loading": "",
+                "loading_unit": "vol",
+                "stock_molarity_m": "",
                 "items": [
                     {"name": "MeCN", "smiles": "CC#N"},
                     {"name": "DMSO", "smiles": "CS(=O)C"},
@@ -200,6 +439,18 @@ STARTER_TEMPLATES: dict[str, dict[str, object]] = {
                 "unit": "nm",
                 "values": [390, 427, 456],
             },
+            {
+                "name": "time_h",
+                "kind": "numerical",
+                "unit": "h",
+                "values": [6, 16, 24],
+            },
+            {
+                "name": "concentration_m",
+                "kind": "numerical",
+                "unit": "M",
+                "values": [0.05, 0.10, 0.20],
+            },
         ],
         "objectives": [
             {
@@ -208,6 +459,88 @@ STARTER_TEMPLATES: dict[str, dict[str, object]] = {
                 "low": 0.0,
                 "high": 100.0,
                 "target_threshold": 85.0,
+            }
+        ],
+    },
+    "blank_custom": {
+        "label": "Blank Custom Reaction",
+        "name": "my_reaction_campaign",
+        "plate_format": 24,
+        "batch_size": 12,
+        "substrate_mmol": 0.10,
+        "default_concentration_m": 0.10,
+        "default_time_h": 18.0,
+        "default_temperature_c": 60.0,
+        "substrates": [
+            {
+                "name": "Substrate 1 (Limiting)",
+                "role": "limiting_substrate",
+                "smiles": "O=Cc1ccccc1",
+                "loading": "1.0",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
+            },
+            {
+                "name": "Reactant 2",
+                "role": "reactant_partner",
+                "smiles": "C=Cc1ccccc1",
+                "loading": "1.5",
+                "loading_unit": "equiv",
+                "stock_molarity_m": "",
+            },
+        ],
+        "parameters": [
+            {
+                "name": "catalyst_or_ligand",
+                "kind": "chemical",
+                "role": "ligand",
+                "loading": "5.0",
+                "loading_unit": "mol%",
+                "stock_molarity_m": "",
+                "items": [
+                    {"name": "PPh3", "smiles": "c1ccc(P(c2ccccc2)c2ccccc2)cc1"},
+                    {"name": "PCy3", "smiles": "C1CCC(P(C2CCCCC2)C2CCCCC2)CC1"},
+                ],
+            },
+            {
+                "name": "solvent",
+                "kind": "chemical",
+                "role": "solvent",
+                "loading": "",
+                "loading_unit": "vol",
+                "stock_molarity_m": "",
+                "items": [
+                    {"name": "THF", "smiles": "C1CCOC1"},
+                    {"name": "Toluene", "smiles": "Cc1ccccc1"},
+                    {"name": "MeCN", "smiles": "CC#N"},
+                ],
+            },
+            {
+                "name": "temperature_c",
+                "kind": "numerical",
+                "unit": "°C",
+                "values": [40, 70, 100],
+            },
+            {
+                "name": "time_h",
+                "kind": "numerical",
+                "unit": "h",
+                "values": [12, 24],
+            },
+            {
+                "name": "concentration_m",
+                "kind": "numerical",
+                "unit": "M",
+                "values": [0.05, 0.10, 0.20],
+            },
+        ],
+        "objectives": [
+            {
+                "name": "yield_pct",
+                "direction": "maximize",
+                "low": 0.0,
+                "high": 100.0,
+                "target_threshold": 90.0,
             }
         ],
     },

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RxnOpt Studio — Bayesian Optimization & HTE</title>
+  <title>RxnOpt Studio — Bayesian Optimization &amp; HTE</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -26,23 +26,22 @@
       <div class="sidebar-help">
         <strong>How the Loop Works</strong>
         <ol>
-          <li>Enter your chemicals (SMILES) &amp; conditions.</li>
-          <li>Download Round 1 Excel plate &amp; run HTE.</li>
-          <li>Type yields or upload Excel &rarr; ML predicts Round 2!</li>
+          <li>Enter substrates (`equiv`), catalysts (`mol%`), bases &amp; conditions (`°C`, `h`, `M` &rarr; solvent `µL`).</li>
+          <li>Download Round 1 Excel plate + weighing sheet &amp; run HTE.</li>
+          <li>Type yields or upload Excel &rarr; BoTorch predicts Round 2!</li>
         </ol>
       </div>
     </aside>
 
     <!-- Main Workspace -->
     <main class="main-panel">
-      <!-- Top Navigation Stepper -->
       <header class="topbar">
         <div class="step-tabs">
           <button class="step-tab active" data-tab="setup">
-            <span class="step-num">1</span> Reaction Space &amp; SMILES
+            <span class="step-num">1</span> Reaction Space, Stoichiometry &amp; SMILES
           </button>
           <button class="step-tab" data-tab="plate" id="tab-btn-plate">
-            <span class="step-num">2</span> HTE Plate &amp; Enter Yields
+            <span class="step-num">2</span> HTE Plate, Volumes &amp; Yields
           </button>
           <button class="step-tab" data-tab="analytics" id="tab-btn-analytics">
             <span class="step-num">3</span> ML Insights &amp; Best Conditions
@@ -53,13 +52,13 @@
 
       <div id="alert-banner" class="alert-banner hidden"></div>
 
-      <!-- TAB 1: REACTION SPACE & SMILES BUILDER -->
+      <!-- TAB 1: REACTION SPACE, STOICHIOMETRY & SMILES BUILDER -->
       <section id="tab-setup" class="tab-content active">
         <div class="card hero-card">
           <div class="hero-row">
             <div>
-              <h2>1. Design Your Chemical Reaction Space</h2>
-              <p class="muted">Add your catalysts, ligands, bases, solvents (via SMILES — 2D structures appear live!) and numerical conditions like temperature.</p>
+              <h2>1. Design Your Chemical Reaction Space &amp; Stoichiometry</h2>
+              <p class="muted">Define reaction scale, substrates (`equiv`), catalysts/ligands (`mol%`), bases (`equiv`), solvents, and numerical conditions (`°C`, `h`, `M` &rarr; automatic solvent volume in `µL`/`mL`).</p>
             </div>
             <div class="template-picker">
               <label for="template-select">Quick-Load Starter Template</label>
@@ -86,13 +85,68 @@
               <input id="batch-size" type="number" min="2" max="384" value="12" class="input" />
             </div>
           </div>
+
+          <div class="scale-bar mt-16">
+            <div class="scale-bar-title">Reaction Scale &amp; Baseline Conditions <span class="muted-small">(Per-well solvent volume is automatically calculated from Scale &divide; Concentration; overridden whenever screened below)</span></div>
+            <div class="grid-4 mt-8">
+              <div>
+                <label>Limiting Substrate Scale (mmol = 1.0 equiv)</label>
+                <input id="sub-mmol" type="number" step="0.01" min="0.001" value="0.10" class="input" />
+              </div>
+              <div>
+                <label>Baseline Concentration (M, mol/L)</label>
+                <input id="def-conc-m" type="number" step="0.01" min="0.005" value="0.10" class="input" />
+                <div id="live-solvent-vol-hint" class="calc-pill mt-4">Solvent Vol: 1000.0 µL (1.000 mL)/well</div>
+              </div>
+              <div>
+                <label>Baseline Reaction Time (h)</label>
+                <input id="def-time-h" type="number" step="0.5" min="0.1" value="18" class="input" />
+              </div>
+              <div>
+                <label>Baseline Temperature (&deg;C)</label>
+                <input id="def-temp-c" type="number" step="1" value="60" class="input" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBSTRATES & FIXED STARTING MATERIALS -->
+        <div class="card mt-20">
+          <div class="section-header">
+            <div>
+              <h3>Substrates &amp; Fixed Starting Materials (Equivalents / mol%)</h3>
+              <p class="muted">Specify your limiting substrate (`1.0 equiv`), coupling partners, or fixed metal precursors. <strong>Tip:</strong> Enter comma-separated numbers (e.g. `1.0, 1.5, 2.0`) in Loading to screen stoichiometry automatically!</p>
+            </div>
+            <button id="btn-add-substrate" class="btn btn-secondary">+ Add Substrate / Reactant</button>
+          </div>
+          <div id="substrates-container" class="substrates-container"></div>
         </div>
 
         <div class="section-header">
-          <h3>Reaction Parameters (Reagents &amp; Conditions)</h3>
+          <div>
+            <h3 style="margin:0">Screened Reaction Parameters (Catalysts, Reagents, Solvents &amp; Numerical Conditions)</h3>
+            <p class="muted-small" style="margin:2px 0 0">Add chemical libraries (with `mol%` or `equiv` loadings) and numerical variables (`°C`, `h`, `M` concentration, `µL` volume, `nm` LED, etc.).</p>
+          </div>
           <div class="btn-group">
             <button id="btn-add-chem-param" class="btn btn-secondary">+ Add Chemical Parameter (SMILES)</button>
-            <button id="btn-add-num-param" class="btn btn-secondary">+ Add Numerical Condition (Temp, Equiv, etc.)</button>
+            <div class="num-add-group">
+              <select id="num-preset-select" class="input num-preset-select">
+                <option value="time_h">Reaction Time (h)</option>
+                <option value="concentration_m">Concentration (M &rarr; Solvent Vol)</option>
+                <option value="temperature_c">Temperature (&deg;C)</option>
+                <option value="solvent_volume_ul">Direct Solvent Volume (&mu;L)</option>
+                <option value="catalyst_mol_pct">Catalyst Loading (mol%)</option>
+                <option value="ligand_mol_pct">Ligand Loading (mol%)</option>
+                <option value="base_equiv">Base Equivalents (equiv)</option>
+                <option value="reagent_equiv">Partner / Reagent Equivalents (equiv)</option>
+                <option value="wavelength_nm">LED Wavelength (nm)</option>
+                <option value="light_intensity_pct">Light Intensity (%)</option>
+                <option value="current_ma">Electrochemical Current (mA)</option>
+                <option value="stir_rpm">Stirring Rate (rpm)</option>
+                <option value="custom">Custom Numerical Variable...</option>
+              </select>
+              <button id="btn-add-num-param" class="btn btn-secondary">+ Add Numerical Condition</button>
+            </div>
           </div>
         </div>
 
@@ -102,16 +156,16 @@
           <div class="section-header">
             <div>
               <h3>Optimization Targets (Objectives)</h3>
-              <p class="muted">Optimize single yield or simultaneously optimize Yield + Selectivity / ee (Multi-Objective Pareto BO).</p>
+              <p class="muted">Optimize single yield or simultaneously optimize Yield + Selectivity / % ee (Multi-Objective Pareto BO).</p>
             </div>
-            <button id="btn-add-objective" class="btn btn-secondary">+ Add Second Target (e.g. Selectivity / ee)</button>
+            <button id="btn-add-objective" class="btn btn-secondary">+ Add Second Target (e.g. % ee / Selectivity)</button>
           </div>
           <div id="objectives-container" class="objectives-container"></div>
         </div>
 
         <div class="footer-cta">
           <button id="btn-build-campaign" class="btn btn-primary btn-lg">
-            Generate Round 1 HTE Plate &rarr;
+            Generate Round 1 HTE Plate &amp; Stoichiometry Sheet &rarr;
           </button>
         </div>
       </section>
@@ -134,7 +188,7 @@
             </div>
             <div class="btn-group">
               <a id="btn-download-xlsx" class="btn btn-secondary" href="#" download>
-                &#11015; Download Excel Plate (.xlsx)
+                &#11015; Download Excel Plate + Weighing Sheet (.xlsx)
               </a>
               <button id="btn-demo-fill" class="btn btn-ghost" title="Fill realistic test yields to try out the ML loop">
                 &#9889; Auto-Fill Demo Yields
@@ -146,26 +200,24 @@
             &#127881; <strong>Optimization Target Achieved!</strong> At least one experimental reaction has satisfied all target thresholds. Check Step 3 for your top conditions!
           </div>
 
-          <!-- 2D Visual Plate Map + Selected Well Molecular Inspector -->
           <div class="plate-split">
             <div class="card">
-              <h3>2D Bench / Glovebox Well Plate Map <span class="muted-small">(Click any active well to inspect structures)</span></h3>
+              <h3>2D Bench / Glovebox Well Plate Map <span class="muted-small">(Click any active well to inspect structures, mg &amp; solvent µL)</span></h3>
               <div id="well-grid-container" class="well-grid-wrap"></div>
             </div>
 
             <div class="card inspector-card">
-              <h3>Selected Well Inspector</h3>
+              <h3>Selected Well Inspector &amp; Bench Recipe</h3>
               <div id="well-inspector" class="well-inspector">
-                <p class="muted">Click an active well on the plate map to view its 2D chemical structures and GP model predictions.</p>
+                <p class="muted">Click an active well on the plate map to view its 2D chemical structures, exact mmol/mg stoichiometry, solvent volume, and GP predictions.</p>
               </div>
             </div>
           </div>
 
-          <!-- Enter Experimental Results: Direct Table OR Upload Excel -->
           <div class="card mt-20">
             <div class="section-header">
               <div>
-                <h3>Enter Experimental Yields (LC-MS / HPLC / NMR)</h3>
+                <h3>Enter Experimental Yields / % ee (LC-MS / HPLC / NMR)</h3>
                 <p class="muted">Type measured values directly below (leave failed wells blank), <strong>or</strong> upload your completed Excel sheet.</p>
               </div>
               <div class="upload-box">
@@ -210,7 +262,7 @@
 
             <div class="card">
               <h3>ML Parameter Sensitivity (Importance)</h3>
-              <p class="muted-small">Relative influence of each reaction parameter learned from your HTE data.</p>
+              <p class="muted-small">Relative influence of each chemical, stoichiometric, and process parameter learned from your HTE data.</p>
               <div id="importance-bars" class="importance-bars mt-16"></div>
             </div>
           </div>

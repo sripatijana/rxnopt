@@ -1,15 +1,48 @@
-/* RxnOpt Chemist Studio Frontend Logic */
+/* RxnOpt Chemist Studio Frontend Logic (Python/BoTorch Backend) */
 
 const state = {
   presets: {},
   templates: {},
+  chemicalRoles: [],
+  substrateRoles: [],
+  numPresets: {},
   draftSpec: null,
   activeCampaign: null,
   selectedWellIndex: 0,
   svgCache: new Map(),
 };
 
-// --- Helpers ---
+function escapeAttr(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function parseNumericList(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => parseFloat(String(x).trim())).filter((v) => Number.isFinite(v) && v > 0);
+  }
+  if (raw === null || raw === undefined || String(raw).trim() === "") return [];
+  return String(raw)
+    .split(",")
+    .map((x) => parseFloat(x.trim()))
+    .filter((v) => Number.isFinite(v) && v > 0);
+}
+
+function formatMassPreview(mw, loadingRaw, loadingUnit, subMmol) {
+  const vals = parseNumericList(loadingRaw);
+  const firstLoad = vals.length ? vals[0] : 1.0;
+  const eq = loadingUnit === "mol%" ? firstLoad / 100.0 : firstLoad;
+  const mmol = subMmol * eq;
+  if (mw !== null && mw !== undefined && Number.isFinite(mw)) {
+    const mg = mmol * mw;
+    return `MW ${mw.toFixed(1)} • ${mmol.toFixed(3)} mmol (${mg.toFixed(2)} mg)`;
+  }
+  return `${mmol.toFixed(3)} mmol @ ${firstLoad} ${loadingUnit}`;
+}
+
 function showLoading(msg) {
   document.getElementById("loading-text").textContent = msg || "Working...";
   document.getElementById("loading-overlay").classList.remove("hidden");
@@ -41,7 +74,7 @@ function switchTab(tabName) {
 
 async function fetchMolSvg(smiles) {
   const clean = (smiles || "").trim();
-  if (!clean) return { valid: false, svg: "" };
+  if (!clean) return { valid: false, svg: "", mw: null };
   if (state.svgCache.has(clean)) return state.svgCache.get(clean);
   const res = await fetch(`/api/mol_svg?smiles=${encodeURIComponent(clean)}`);
   const data = await res.json();
@@ -49,12 +82,131 @@ async function fetchMolSvg(smiles) {
   return data;
 }
 
-// --- Step 1: Reaction Space Builder ---
+function updateLiveSolventVolBanner() {
+  const spec = state.draftSpec;
+  if (!spec) return;
+  const subMmol = parseFloat(document.getElementById("sub-mmol").value) || 0.10;
+  const concM = parseFloat(document.getElementById("def-conc-m").value) || 0.10;
+  spec.substrate_mmol = subMmol;
+  spec.default_concentration_m = concM;
+  spec.default_time_h = parseFloat(document.getElementById("def-time-h").value) || 18.0;
+  spec.default_temperature_c = parseFloat(document.getElementById("def-temp-c").value) || 60.0;
+
+  const volUl = concM > 0 ? (subMmol / concM) * 1000.0 : 0;
+  const hint = document.getElementById("live-solvent-vol-hint");
+  if (hint) {
+    hint.textContent = `Solvent Vol: ${volUl.toFixed(1)} µL (${(volUl / 1000.0).toFixed(3)} mL)/well`;
+  }
+}
+
+// --- Step 1: Reaction Space & Stoichiometry Builder ---
 function loadTemplateIntoDraft(key) {
   const tpl = state.templates[key];
   if (!tpl) return;
   state.draftSpec = JSON.parse(JSON.stringify(tpl));
   renderSetupBuilder();
+}
+
+function renderSubstratesBuilder(spec) {
+  const sWrap = document.getElementById("substrates-container");
+  sWrap.innerHTML = "";
+  if (!Array.isArray(spec.substrates)) spec.substrates = [];
+  const subMmol = Number(spec.substrate_mmol) || 0.10;
+
+  if (!spec.substrates.length) {
+    sWrap.innerHTML = `<div class="muted-small">No fixed substrates listed yet. Click "+ Add Substrate / Reactant" to record starting materials and equivalents.</div>`;
+    return;
+  }
+
+  spec.substrates.forEach((sub, sIdx) => {
+    const row = document.createElement("div");
+    row.className = "substrate-row";
+    const roleOptions = state.substrateRoles
+      .map((r) => `<option value="${r.value}" ${sub.role === r.value ? "selected" : ""}>${r.label}</option>`)
+      .join("");
+
+    row.innerHTML = `
+      <div>
+        <label>Substrate / Component Name</label>
+        <input type="text" class="input s-name" value="${escapeAttr(sub.name)}" placeholder="e.g. Benzaldehyde 1a" />
+      </div>
+      <div>
+        <label>Role</label>
+        <select class="input s-role">${roleOptions}</select>
+      </div>
+      <div>
+        <label>SMILES <span class="s-mw-badge muted-small"></span></label>
+        <input type="text" class="input s-smiles" value="${escapeAttr(sub.smiles)}" placeholder="Paste SMILES..." />
+      </div>
+      <div>
+        <label>Loading (or comma-sep)</label>
+        <input type="text" class="input s-loading" value="${escapeAttr(sub.loading ?? "1.0")}" placeholder="1.0 or 1.0, 1.5" />
+      </div>
+      <div>
+        <label>Unit</label>
+        <select class="input s-unit">
+          <option value="equiv" ${sub.loading_unit !== "mol%" ? "selected" : ""}>equiv</option>
+          <option value="mol%" ${sub.loading_unit === "mol%" ? "selected" : ""}>mol%</option>
+        </select>
+      </div>
+      <div>
+        <label>Stock M (opt.)</label>
+        <input type="number" step="0.01" class="input s-stock" value="${escapeAttr(sub.stock_molarity_m ?? "")}" placeholder="Neat/Solid" />
+      </div>
+      <div class="sub-mol-mini">Loading...</div>
+      <div>
+        <button class="btn-danger-sm s-del" title="Remove">&times;</button>
+      </div>
+    `;
+
+    const mini = row.querySelector(".sub-mol-mini");
+    const badge = row.querySelector(".s-mw-badge");
+    const refreshSubMol = async () => {
+      const res = await fetchMolSvg(sub.smiles);
+      if (res.valid) {
+        mini.classList.remove("invalid");
+        mini.innerHTML = res.svg;
+        badge.textContent = `(${formatMassPreview(res.mw, sub.loading, sub.loading_unit || "equiv", Number(spec.substrate_mmol) || subMmol)})`;
+      } else {
+        mini.classList.add("invalid");
+        mini.textContent = "Invalid SMILES";
+        badge.textContent = "";
+      }
+    };
+    refreshSubMol();
+
+    row.querySelector(".s-name").addEventListener("input", (e) => (sub.name = e.target.value));
+    row.querySelector(".s-role").addEventListener("change", (e) => {
+      sub.role = e.target.value;
+      const rMeta = state.substrateRoles.find((x) => x.value === sub.role);
+      if (rMeta) {
+        sub.loading_unit = rMeta.defaultUnit;
+        sub.loading = rMeta.defaultLoading;
+        renderSetupBuilder();
+      }
+    });
+    let deb = null;
+    row.querySelector(".s-smiles").addEventListener("input", (e) => {
+      sub.smiles = e.target.value;
+      clearTimeout(deb);
+      deb = setTimeout(refreshSubMol, 220);
+    });
+    row.querySelector(".s-loading").addEventListener("input", (e) => {
+      sub.loading = e.target.value;
+      refreshSubMol();
+    });
+    row.querySelector(".s-unit").addEventListener("change", (e) => {
+      sub.loading_unit = e.target.value;
+      refreshSubMol();
+    });
+    row.querySelector(".s-stock").addEventListener("input", (e) => (sub.stock_molarity_m = e.target.value));
+    row.querySelector(".s-del").addEventListener("click", () => {
+      spec.substrates.splice(sIdx, 1);
+      renderSetupBuilder();
+    });
+
+    sWrap.appendChild(row);
+  });
 }
 
 function renderSetupBuilder() {
@@ -64,28 +216,70 @@ function renderSetupBuilder() {
   document.getElementById("camp-name").value = spec.name || "my_reaction_campaign";
   document.getElementById("plate-format").value = String(spec.plate_format || 24);
   document.getElementById("batch-size").value = spec.batch_size || 12;
+  document.getElementById("sub-mmol").value = spec.substrate_mmol ?? 0.10;
+  document.getElementById("def-conc-m").value = spec.default_concentration_m ?? 0.10;
+  document.getElementById("def-time-h").value = spec.default_time_h ?? 18.0;
+  document.getElementById("def-temp-c").value = spec.default_temperature_c ?? 60.0;
+  updateLiveSolventVolBanner();
+
+  renderSubstratesBuilder(spec);
 
   const pWrap = document.getElementById("parameters-container");
   pWrap.innerHTML = "";
+  const subMmol = Number(spec.substrate_mmol) || 0.10;
 
   spec.parameters.forEach((param, pIdx) => {
     const card = document.createElement("div");
     card.className = `param-card ${param.kind === "numerical" ? "numerical" : ""}`;
 
     if (param.kind === "chemical") {
+      if (!param.role) {
+        param.role = String(param.name).toLowerCase().includes("solv")
+          ? "solvent"
+          : String(param.name).toLowerCase().includes("base")
+          ? "base"
+          : "catalyst";
+      }
+      if (param.loading === undefined) {
+        param.loading = param.role === "solvent" ? "" : param.role === "base" ? "1.5" : "5.0";
+      }
+      if (!param.loading_unit) {
+        param.loading_unit =
+          param.role === "solvent"
+            ? "vol"
+            : param.role === "base" || param.role === "reactant" || param.role === "additive"
+            ? "equiv"
+            : "mol%";
+      }
+
+      const roleOpts = state.chemicalRoles
+        .map((r) => `<option value="${r.value}" ${param.role === r.value ? "selected" : ""}>${r.label}</option>`)
+        .join("");
+
       const presetOptions = Object.keys(state.presets)
         .map((k) => `<option value="${k}">+ Load preset: ${k.replace(/_/g, " ")}</option>`)
         .join("");
 
+      const isSolvent = param.role === "solvent";
+      const multiLoadVals = parseNumericList(param.loading);
+      const multiHint =
+        !isSolvent && multiLoadVals.length > 1
+          ? `<span class="calc-pill-blue">BO Variable: screens [${multiLoadVals.join(", ")}] ${param.loading_unit}</span>`
+          : "";
+
       card.innerHTML = `
         <div class="param-top-bar">
           <div class="param-top-fields">
-            <div style="flex:1">
-              <label>Chemical Parameter Name (e.g. ligand, catalyst, base, solvent)</label>
-              <input type="text" class="input param-name-input" value="${param.name}" />
+            <div style="min-width:170px;flex:1">
+              <label>Parameter Name</label>
+              <input type="text" class="input param-name-input" value="${escapeAttr(param.name)}" />
             </div>
-            <div>
-              <label>Quick-Add Common Lab Reagents</label>
+            <div style="min-width:190px">
+              <label>Component Role</label>
+              <select class="input param-role-select">${roleOpts}</select>
+            </div>
+            <div style="min-width:200px">
+              <label>Quick-Add Common Reagents</label>
               <select class="input preset-loader">
                 <option value="">Select a reagent library...</option>
                 ${presetOptions}
@@ -95,12 +289,56 @@ function renderSetupBuilder() {
           </div>
           <button class="btn-danger-sm btn-del-param" title="Remove parameter">Remove</button>
         </div>
+        ${
+          isSolvent
+            ? `<div class="stoich-subbar"><span class="calc-pill">Solvent volume (µL &amp; mL) is automatically computed per well from Scale (${subMmol} mmol) &divide; Concentration (M).</span></div>`
+            : `<div class="stoich-subbar">
+                <div style="min-width:230px;flex:1">
+                  <label>Stoichiometry / Loading <span class="muted-small">(single e.g. 5.0, or comma-sep e.g. 2.5, 5.0, 10.0 to optimize)</span></label>
+                  <input type="text" class="input param-loading-input" value="${escapeAttr(param.loading)}" placeholder="e.g. 5.0 or 2.5, 5.0, 10.0" />
+                </div>
+                <div style="width:115px">
+                  <label>Unit</label>
+                  <select class="input param-unit-select">
+                    <option value="mol%" ${param.loading_unit === "mol%" ? "selected" : ""}>mol%</option>
+                    <option value="equiv" ${param.loading_unit === "equiv" ? "selected" : ""}>equiv</option>
+                  </select>
+                </div>
+                <div style="width:165px">
+                  <label>Stock Solution (M, opt.)</label>
+                  <input type="number" step="0.01" class="input param-stock-input" value="${escapeAttr(param.stock_molarity_m ?? "")}" placeholder="Solid / Neat" />
+                </div>
+                <div>${multiHint}</div>
+              </div>`
+        }
         <div class="reagent-grid"></div>
       `;
 
       card.querySelector(".param-name-input").addEventListener("input", (e) => {
         param.name = e.target.value;
       });
+      card.querySelector(".param-role-select").addEventListener("change", (e) => {
+        param.role = e.target.value;
+        const rDef = state.chemicalRoles.find((r) => r.value === param.role);
+        if (rDef) {
+          param.loading_unit = rDef.defaultUnit;
+          param.loading = rDef.defaultLoading;
+        }
+        renderSetupBuilder();
+      });
+      if (!isSolvent) {
+        card.querySelector(".param-loading-input").addEventListener("change", (e) => {
+          param.loading = e.target.value;
+          renderSetupBuilder();
+        });
+        card.querySelector(".param-unit-select").addEventListener("change", (e) => {
+          param.loading_unit = e.target.value;
+          renderSetupBuilder();
+        });
+        card.querySelector(".param-stock-input").addEventListener("input", (e) => {
+          param.stock_molarity_m = e.target.value;
+        });
+      }
       card.querySelector(".btn-del-param").addEventListener("click", () => {
         spec.parameters.splice(pIdx, 1);
         renderSetupBuilder();
@@ -123,21 +361,29 @@ function renderSetupBuilder() {
         rCard.className = "reagent-card";
         rCard.innerHTML = `
           <div class="reagent-card-top">
-            <input type="text" class="input r-name" placeholder="Short name (e.g. Et3N)" value="${item.name}" />
+            <input type="text" class="input r-name" placeholder="Short name (e.g. Et3N)" value="${escapeAttr(item.name)}" />
             <button class="btn-danger-sm r-del" title="Delete">&times;</button>
           </div>
-          <input type="text" class="input r-smiles" placeholder="Paste SMILES string..." value="${item.smiles}" />
+          <input type="text" class="input r-smiles" placeholder="Paste SMILES string..." value="${escapeAttr(item.smiles)}" />
           <div class="mol-preview">Loading 2D structure...</div>
+          <div class="mol-meta-line"></div>
         `;
         const preview = rCard.querySelector(".mol-preview");
+        const metaLine = rCard.querySelector(".mol-meta-line");
         const updateMol = async (smi) => {
           const res = await fetchMolSvg(smi);
           if (res.valid) {
             preview.classList.remove("invalid");
             preview.innerHTML = res.svg;
+            if (isSolvent) {
+              metaLine.textContent = res.mw ? `MW ${res.mw.toFixed(2)} g/mol` : "Solvent";
+            } else {
+              metaLine.textContent = formatMassPreview(res.mw, param.loading, param.loading_unit, subMmol);
+            }
           } else {
             preview.classList.add("invalid");
             preview.textContent = "Invalid SMILES";
+            metaLine.textContent = "";
           }
         };
         updateMol(item.smiles);
@@ -159,27 +405,68 @@ function renderSetupBuilder() {
       });
     } else {
       const valsStr = Array.isArray(param.values) ? param.values.join(", ") : param.values;
+      const presetList = Object.entries(state.numPresets)
+        .map(([k, v]) => `<option value="${k}" ${param.name === v.name ? "selected" : ""}>${v.label}</option>`)
+        .join("");
+
+      const nmLow = String(param.name || "").toLowerCase();
+      const isConcParam =
+        nmLow === "concentration_m" ||
+        nmLow.startsWith("concentration") ||
+        (String(param.unit || "").trim() === "M" && nmLow.includes("conc"));
+      let concVolPreviewHtml = "";
+      if (isConcParam) {
+        const cVals = parseNumericList(param.values);
+        if (cVals.length) {
+          const mapStr = cVals
+            .map((c) => `${c} M → ${((subMmol / c) * 1000.0).toFixed(0)} µL (${(subMmol / c).toFixed(2)} mL)`)
+            .join("  |  ");
+          concVolPreviewHtml = `<div class="mt-8"><span class="calc-pill">Auto Solvent Volumes @ ${subMmol} mmol scale: ${mapStr}</span></div>`;
+        }
+      }
+
       card.innerHTML = `
         <div class="param-top-bar" style="margin-bottom:0">
           <div class="param-top-fields">
-            <div style="flex:1">
-              <label>Numerical Parameter Name (e.g. temperature_c, catalyst_mol_pct, equiv)</label>
-              <input type="text" class="input num-name" value="${param.name}" />
+            <div style="min-width:205px">
+              <label>Condition Type Preset</label>
+              <select class="input num-preset-inline">
+                <option value="">Custom Numerical Parameter</option>
+                ${presetList}
+              </select>
             </div>
-            <div style="flex:1.5">
-              <label>Values to Test (comma-separated numbers)</label>
-              <input type="text" class="input num-vals" value="${valsStr}" placeholder="e.g. 60, 80, 100, 120" />
+            <div style="flex:1;min-width:165px">
+              <label>Parameter Column Name</label>
+              <input type="text" class="input num-name" value="${escapeAttr(param.name)}" />
             </div>
-            <div style="width:110px">
+            <div style="flex:1.4;min-width:200px">
+              <label>Values to Screen (comma-separated)</label>
+              <input type="text" class="input num-vals" value="${escapeAttr(valsStr)}" placeholder="e.g. 0.05, 0.10, 0.20" />
+            </div>
+            <div style="width:105px">
               <label>Unit</label>
-              <input type="text" class="input num-unit" value="${param.unit || ""}" placeholder="°C, M, eq" />
+              <input type="text" class="input num-unit" value="${escapeAttr(param.unit || "")}" placeholder="°C, h, M, mol%" />
             </div>
           </div>
           <button class="btn-danger-sm btn-del-param">Remove</button>
         </div>
+        ${concVolPreviewHtml}
       `;
+      card.querySelector(".num-preset-inline").addEventListener("change", (e) => {
+        const chosen = state.numPresets[e.target.value];
+        if (chosen) {
+          param.name = chosen.name;
+          param.unit = chosen.unit;
+          param.values = chosen.values.slice();
+          renderSetupBuilder();
+        }
+      });
       card.querySelector(".num-name").addEventListener("input", (e) => {
         param.name = e.target.value;
+      });
+      card.querySelector(".num-vals").addEventListener("change", (e) => {
+        param.values = e.target.value;
+        renderSetupBuilder();
       });
       card.querySelector(".num-vals").addEventListener("input", (e) => {
         param.values = e.target.value;
@@ -196,7 +483,6 @@ function renderSetupBuilder() {
     pWrap.appendChild(card);
   });
 
-  // Render objectives
   const oWrap = document.getElementById("objectives-container");
   oWrap.innerHTML = "";
   spec.objectives.forEach((obj, oIdx) => {
@@ -205,12 +491,12 @@ function renderSetupBuilder() {
     row.innerHTML = `
       <div>
         <label>Target Column Name</label>
-        <input type="text" class="input o-name" value="${obj.name}" placeholder="yield_pct" />
+        <input type="text" class="input o-name" value="${escapeAttr(obj.name)}" placeholder="yield_pct" />
       </div>
       <div>
         <label>Goal</label>
         <select class="input o-dir">
-          <option value="maximize" ${obj.direction === "maximize" ? "selected" : ""}>Maximize (e.g. Yield, ee)</option>
+          <option value="maximize" ${obj.direction === "maximize" ? "selected" : ""}>Maximize (e.g. Yield, % ee)</option>
           <option value="minimize" ${obj.direction === "minimize" ? "selected" : ""}>Minimize (e.g. Impurity, Cost)</option>
         </select>
       </div>
@@ -265,7 +551,7 @@ async function refreshSidebarList() {
     const isActive = state.activeCampaign && state.activeCampaign.slug === c.slug;
     div.className = `campaign-item ${isActive ? "active" : ""}`;
     div.innerHTML = `
-      <div class="campaign-item-title">${c.name}</div>
+      <div class="campaign-item-title">${escapeAttr(c.name)}</div>
       <div class="campaign-item-meta">
         Round ${c.current_round + 1} &bull; ${c.num_observations} rxns measured
         ${c.is_converged ? " &bull; ✅ Converged" : ""}
@@ -300,7 +586,7 @@ function renderActiveCampaign() {
   if (!camp) return;
 
   const badge = document.getElementById("active-campaign-badge");
-  badge.textContent = `${camp.spec.name} (${camp.space_summary.feasible_pool_size} possible reactions)`;
+  badge.textContent = `${camp.spec.name} (${camp.space_summary.feasible_pool_size} reactions • ${camp.spec.substrate_mmol || 0.1} mmol scale)`;
   badge.classList.remove("hidden");
 
   document.getElementById("no-campaign-placeholder").classList.add("hidden");
@@ -346,9 +632,10 @@ function renderWellGrid(camp) {
       if (hit) {
         cell.className = `well-cell active-well ${hit.idx === state.selectedWellIndex ? "selected-well" : ""}`;
         const predVal = hit.row[predKey];
+        const volTxt = hit.row.solvent_volume_uL != null ? `${Number(hit.row.solvent_volume_uL).toFixed(0)}µL` : "";
         cell.innerHTML = `
           <div>${wId}</div>
-          ${predVal !== undefined && predVal !== null ? `<div class="well-pred">~${Number(predVal).toFixed(0)}%</div>` : ""}
+          <div class="well-pred">${predVal !== undefined && predVal !== null ? `~${Number(predVal).toFixed(0)}%` : volTxt}</div>
         `;
         cell.addEventListener("click", () => {
           state.selectedWellIndex = hit.idx;
@@ -371,42 +658,70 @@ async function renderWellInspector(camp, idx) {
   const well = camp.pending_plate[idx];
   if (!well) return;
 
-  const paramLines = camp.spec.parameters
-    .map((p) => `<li><strong>${p.name}:</strong> ${well[p.name]} ${p.unit || ""}</li>`)
-    .join("");
+  const recipe = (camp.well_recipes && camp.well_recipes[idx]) || [];
+  const condBadges = [];
+  if (well.temperature_c !== undefined && well.temperature_c !== null) condBadges.push(`Temp: ${well.temperature_c} °C`);
+  if (well.time_h !== undefined && well.time_h !== null) condBadges.push(`Time: ${well.time_h} h`);
+  if (well.concentration_m !== undefined && well.concentration_m !== null) condBadges.push(`Conc: ${well.concentration_m} M`);
+  if (well.solvent_volume_uL !== undefined && well.solvent_volume_uL !== null) {
+    condBadges.push(`Solvent Vol: ${well.solvent_volume_uL} µL (${well.solvent_volume_mL} mL)`);
+  }
 
   const predLines = camp.spec.objectives
     .map((o) => {
       const m = well[`pred_${o.name}_mean`];
       const s = well[`pred_${o.name}_std`];
       return m !== undefined && m !== null
-        ? `<li><strong>Predicted ${o.name}:</strong> ${Number(m).toFixed(1)} &plusmn; ${Number(s).toFixed(1)}</li>`
+        ? `<span class="calc-pill-blue">GP Pred ${escapeAttr(o.name)}: ${Number(m).toFixed(1)} &plusmn; ${Number(s).toFixed(1)}</span>`
         : "";
     })
     .filter(Boolean)
+    .join(" ");
+
+  const recipeRowsHtml = recipe
+    .map((it) => {
+      const amt =
+        it.volume_uL !== null && it.volume_uL !== undefined
+          ? `<strong>${it.volume_uL} µL</strong>`
+          : it.mass_mg !== null && it.mass_mg !== undefined
+          ? `<strong>${it.mass_mg} mg</strong> (${it.mmol} mmol)`
+          : it.mmol !== null && it.mmol !== undefined
+          ? `${it.mmol} mmol`
+          : "—";
+      return `<tr>
+        <td>${escapeAttr(it.parameter)}</td>
+        <td><strong>${escapeAttr(it.reagent)}</strong></td>
+        <td>${escapeAttr(it.loading)}</td>
+        <td>${amt}</td>
+      </tr>`;
+    })
     .join("");
 
   box.innerHTML = `
-    <div style="font-weight:700;font-size:15px;color:#1d4ed8">Well ${well.well_id} (${well.design_method || "HTE"})</div>
-    <ul style="margin:8px 0;padding-left:18px;font-size:13px;line-height:1.6">
-      ${paramLines}
-      ${predLines}
-    </ul>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+      <div style="font-weight:700;font-size:15px;color:#1d4ed8">Well ${well.well_id} (${well.substrate_mmol || camp.spec.substrate_mmol || 0.1} mmol scale)</div>
+      <div>${predLines}</div>
+    </div>
+    <div style="margin:8px 0;display:flex;gap:6px;flex-wrap:wrap">
+      ${condBadges.map((b) => `<span class="calc-pill">${b}</span>`).join("")}
+    </div>
+    <table class="recipe-mini-table">
+      <thead><tr><th>Role / Param</th><th>Component</th><th>Loading</th><th>Per-Well Amount</th></tr></thead>
+      <tbody>${recipeRowsHtml}</tbody>
+    </table>
     <div class="inspector-mols" id="inspector-mols"></div>
   `;
 
   const molContainer = box.querySelector("#inspector-mols");
-  for (const p of camp.spec.parameters) {
-    if (p.kind === "chemical") {
-      const reagentName = well[p.name];
-      const smi = camp.smiles_index?.[p.name]?.[reagentName];
-      if (smi) {
-        const svgData = await fetchMolSvg(smi);
+  for (const it of recipe) {
+    if (it.smiles) {
+      const svgData = await fetchMolSvg(it.smiles);
+      if (svgData.valid) {
         const mCard = document.createElement("div");
         mCard.className = "inspector-mol-card";
         mCard.innerHTML = `
-          <div style="font-size:11px;font-weight:700">${p.name}: ${reagentName}</div>
-          <div>${svgData.valid ? svgData.svg : ""}</div>
+          <div style="font-size:10.5px;font-weight:700">${escapeAttr(it.reagent)} (${escapeAttr(it.loading)})</div>
+          <div>${svgData.svg}</div>
         `;
         molContainer.appendChild(mCard);
       }
@@ -414,24 +729,57 @@ async function renderWellInspector(camp, idx) {
   }
 }
 
+function getColumnLabel(paramName, spec) {
+  const p = (spec.parameters || []).find((x) => x.name === paramName);
+  if (p) {
+    if (p.kind === "chemical" && p.role !== "solvent") {
+      const vals = parseNumericList(p.loading);
+      if (vals.length === 1) return `${p.name} (${vals[0]} ${p.loading_unit || "equiv"})`;
+      return p.name;
+    }
+    if (p.kind === "numerical" && p.unit) return `${p.name} (${p.unit})`;
+  }
+  return paramName;
+}
+
 function renderPendingTable(camp) {
   const tbl = document.getElementById("pending-plate-table");
-  const params = camp.spec.parameters.map((p) => p.name);
+  const effParams = (camp.effective_parameters || camp.spec.parameters).map((p) => p.name);
+  const extraCols = [];
+  if (!effParams.some((n) => n.toLowerCase().startsWith("time"))) extraCols.push("time_h");
+  if (!effParams.some((n) => n.toLowerCase().startsWith("conc"))) extraCols.push("concentration_m");
+  extraCols.push("solvent_volume_uL");
+  if (camp.pending_plate.length && camp.pending_plate[0].makeup_solvent_uL != null) {
+    extraCols.push("makeup_solvent_uL");
+  }
+
   const objs = camp.spec.objectives.map((o) => o.name);
   const hasPreds = camp.pending_plate.length > 0 && `pred_${objs[0]}_mean` in camp.pending_plate[0];
 
   let thead = `<thead><tr><th>Well</th>`;
-  params.forEach((p) => (thead += `<th>${p}</th>`));
-  if (hasPreds) {
-    objs.forEach((o) => (thead += `<th>GP Pred ${o}</th>`));
-  }
-  objs.forEach((o) => (thead += `<th>Measured ${o} *</th>`));
+  effParams.forEach((p) => (thead += `<th>${escapeAttr(getColumnLabel(p, camp.spec))}</th>`));
+  extraCols.forEach((c) => {
+    const nice =
+      c === "solvent_volume_uL"
+        ? "Solvent Vol (µL)"
+        : c === "makeup_solvent_uL"
+        ? "Makeup Solv (µL)"
+        : c === "time_h"
+        ? "time_h (h)"
+        : c === "concentration_m"
+        ? "conc (M)"
+        : c;
+    thead += `<th>${nice}</th>`;
+  });
+  if (hasPreds) objs.forEach((o) => (thead += `<th>GP Pred ${escapeAttr(o)}</th>`));
+  objs.forEach((o) => (thead += `<th>Measured ${escapeAttr(o)} *</th>`));
   thead += `</tr></thead>`;
 
   let tbody = `<tbody>`;
   camp.pending_plate.forEach((row, rIdx) => {
     tbody += `<tr><td><strong>${row.well_id}</strong></td>`;
-    params.forEach((p) => (tbody += `<td>${row[p]}</td>`));
+    effParams.forEach((p) => (tbody += `<td>${row[p] ?? "—"}</td>`));
+    extraCols.forEach((c) => (tbody += `<td><strong>${row[c] ?? "—"}</strong></td>`));
     if (hasPreds) {
       objs.forEach((o) => {
         const m = row[`pred_${o}_mean`];
@@ -441,7 +789,7 @@ function renderPendingTable(camp) {
     }
     objs.forEach((o) => {
       const val = row[o] != null ? row[o] : "";
-      tbody += `<td><input type="number" step="0.1" class="yield-input" data-row="${rIdx}" data-obj="${o}" value="${val}" placeholder="Enter..." /></td>`;
+      tbody += `<td><input type="number" step="0.1" class="yield-input" data-row="${rIdx}" data-obj="${escapeAttr(o)}" value="${val}" placeholder="Enter..." /></td>`;
     });
     tbody += `</tr>`;
   });
@@ -469,7 +817,7 @@ function renderAnalytics(camp) {
       <div class="kpi-val">${camp.num_observations} <span class="muted-small">/ ${camp.space_summary.feasible_pool_size}</span></div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Best ${firstObj}</div>
+      <div class="kpi-label">Best ${escapeAttr(firstObj)}</div>
       <div class="kpi-val" style="color:#16a34a">${Number(bestVal).toFixed(1)}</div>
     </div>
     <div class="kpi-card">
@@ -478,7 +826,6 @@ function renderAnalytics(camp) {
     </div>
   `;
 
-  // Simple SVG Optimization Trajectory Chart
   const chartBox = document.getElementById("progress-chart");
   const pts = camp.round_summary.map((r) => ({
     r: r.round,
@@ -507,7 +854,6 @@ function renderAnalytics(camp) {
     </svg>
   `;
 
-  // Parameter Importance Bars
   const impBox = document.getElementById("importance-bars");
   if (camp.parameter_importance && camp.parameter_importance.length) {
     impBox.innerHTML = camp.parameter_importance
@@ -515,7 +861,7 @@ function renderAnalytics(camp) {
         (row) => `
       <div class="importance-row">
         <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600">
-          <span>${row.parameter}</span>
+          <span>${escapeAttr(row.parameter)}</span>
           <span>${(row.importance * 100).toFixed(1)}%</span>
         </div>
         <div class="importance-bar-track">
@@ -540,7 +886,7 @@ function renderGenericTable(tableId, records) {
     return;
   }
   const cols = Object.keys(records[0]);
-  const head = `<thead><tr>${cols.map((c) => `<th>${c}</th>`).join("")}</tr></thead>`;
+  const head = `<thead><tr>${cols.map((c) => `<th>${escapeAttr(c)}</th>`).join("")}</tr></thead>`;
   const body = `<tbody>${records
     .map((r) => `<tr>${cols.map((c) => `<td>${r[c] ?? "—"}</td>`).join("")}</tr>`)
     .join("")}</tbody>`;
@@ -553,6 +899,9 @@ async function initApp() {
   const data = await res.json();
   state.presets = data.reagent_presets;
   state.templates = data.starter_templates;
+  state.chemicalRoles = data.chemical_roles || [];
+  state.substrateRoles = data.substrate_roles || [];
+  state.numPresets = data.numerical_condition_presets || {};
 
   const tplSelect = document.getElementById("template-select");
   tplSelect.innerHTML = Object.entries(state.templates)
@@ -560,6 +909,15 @@ async function initApp() {
     .join("");
   tplSelect.value = "cn_cross_coupling";
   tplSelect.addEventListener("change", (e) => loadTemplateIntoDraft(e.target.value));
+
+  ["sub-mmol", "def-conc-m", "def-time-h", "def-temp-c"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", () => {
+      updateLiveSolventVolBanner();
+      renderSetupBuilder();
+    });
+    document.getElementById(id).addEventListener("input", updateLiveSolventVolBanner);
+  });
+
   loadTemplateIntoDraft("cn_cross_coupling");
 
   document.querySelectorAll(".step-tab").forEach((btn) => {
@@ -570,46 +928,79 @@ async function initApp() {
     switchTab("setup");
   });
 
+  document.getElementById("btn-add-substrate").addEventListener("click", () => {
+    if (!Array.isArray(state.draftSpec.substrates)) state.draftSpec.substrates = [];
+    const idx = state.draftSpec.substrates.length + 1;
+    state.draftSpec.substrates.push({
+      name: `Substrate_${idx}`,
+      role: idx === 1 ? "limiting_substrate" : "reactant_partner",
+      smiles: "O=Cc1ccccc1",
+      loading: idx === 1 ? "1.0" : "1.5",
+      loading_unit: "equiv",
+      stock_molarity_m: "",
+    });
+    renderSetupBuilder();
+  });
+
   document.getElementById("btn-add-chem-param").addEventListener("click", () => {
     state.draftSpec.parameters.push({
-      name: `reagent_${state.draftSpec.parameters.length + 1}`,
+      name: `additive_${state.draftSpec.parameters.length + 1}`,
       kind: "chemical",
-      role: "reagent",
+      role: "additive",
+      loading: "1.0",
+      loading_unit: "equiv",
+      stock_molarity_m: "",
       items: [
-        { name: "THF", smiles: "C1CCOC1" },
-        { name: "Toluene", smiles: "Cc1ccccc1" },
+        { name: "CsF", smiles: "[F-].[Cs+]" },
+        { name: "LiCl", smiles: "[Cl-].[Li+]" },
       ],
     });
     renderSetupBuilder();
   });
 
   document.getElementById("btn-add-num-param").addEventListener("click", () => {
-    state.draftSpec.parameters.push({
-      name: `condition_${state.draftSpec.parameters.length + 1}`,
-      kind: "numerical",
-      unit: "",
-      values: [1.0, 2.0, 3.0],
-    });
+    const presetKey = document.getElementById("num-preset-select").value;
+    const preset = state.numPresets[presetKey];
+    if (preset) {
+      const existingNames = new Set(state.draftSpec.parameters.map((p) => p.name));
+      const finalName = existingNames.has(preset.name)
+        ? `${preset.name}_${state.draftSpec.parameters.length + 1}`
+        : preset.name;
+      state.draftSpec.parameters.push({
+        name: finalName,
+        kind: "numerical",
+        unit: preset.unit,
+        values: preset.values.slice(),
+      });
+    } else {
+      state.draftSpec.parameters.push({
+        name: `condition_${state.draftSpec.parameters.length + 1}`,
+        kind: "numerical",
+        unit: "equiv",
+        values: [1.0, 1.5, 2.0],
+      });
+    }
     renderSetupBuilder();
   });
 
   document.getElementById("btn-add-objective").addEventListener("click", () => {
     state.draftSpec.objectives.push({
-      name: "selectivity_pct",
+      name: "ee_pct",
       direction: "maximize",
       low: 0,
       high: 100,
-      target_threshold: 95,
+      target_threshold: 94,
     });
     renderSetupBuilder();
   });
 
   document.getElementById("btn-build-campaign").addEventListener("click", async () => {
+    updateLiveSolventVolBanner();
     state.draftSpec.name = document.getElementById("camp-name").value.trim() || "my_campaign";
     state.draftSpec.plate_format = parseInt(document.getElementById("plate-format").value, 10);
     state.draftSpec.batch_size = parseInt(document.getElementById("batch-size").value, 10);
 
-    showLoading("Encoding SMILES with RDKit & designing Round 1 diverse HTE plate...");
+    showLoading("Encoding SMILES, calculating stoichiometry/solvent volumes & designing Round 1 HTE plate...");
     try {
       const r = await fetch("/api/campaigns", {
         method: "POST",
@@ -635,7 +1026,6 @@ async function initApp() {
     document.querySelectorAll(".yield-input").forEach((inp) => {
       const rIdx = parseInt(inp.dataset.row, 10);
       const row = state.activeCampaign.pending_plate[rIdx];
-      // Deterministic realistic demo yield biased toward bulky ligands / later rounds
       const baseBoost = state.activeCampaign.current_round * 9;
       const hash = JSON.stringify(row).split("").reduce((a, c) => a + c.charCodeAt(0), 0);
       const sim = Math.min(98.5, Math.max(18.0, 42 + baseBoost + (hash % 45) + Math.random() * 6));

@@ -1,9 +1,9 @@
 /*
- * RxnOpt Browser-Native Cheminformatics & Bayesian Optimization Engine
- * - RDKit WebAssembly Morgan Fingerprints + Physicochemical Descriptors
+ * RxnOpt Browser-Native Cheminformatics, Stoichiometry & Bayesian Optimization Engine
+ * - RDKit WebAssembly Morgan Fingerprints + Physicochemical Descriptors + Exact Molecular Weights
+ * - Full Reaction Stoichiometry (Substrates, Catalyst/Ligand mol%, Reagent equiv, Stock M, Solvent Volume µL/mL)
  * - Kennard-Stone MaxMin Space-Filling Initialization
  * - Exact Cholesky Gaussian Process with Mixed Tanimoto + Matérn-5/2 Kernel
- * - Log-Marginal-Likelihood Hyperparameter Selection
  * - Parallel Batch Expected Improvement (Kriging Believer q-EI & ParEGO Multi-Objective BO)
  */
 
@@ -14,11 +14,108 @@ const PLATE_DIMS = {
   384: { rows: 16, cols: 24 },
 };
 
+const CHEMICAL_ROLES = [
+  { value: "catalyst", label: "Catalyst", defaultUnit: "mol%", defaultLoading: "5.0" },
+  { value: "ligand", label: "Ligand", defaultUnit: "mol%", defaultLoading: "10.0" },
+  { value: "photocatalyst", label: "Photocatalyst", defaultUnit: "mol%", defaultLoading: "2.0" },
+  { value: "base", label: "Base", defaultUnit: "equiv", defaultLoading: "1.5" },
+  { value: "reactant", label: "Substrate / Coupling Partner", defaultUnit: "equiv", defaultLoading: "1.5" },
+  { value: "additive", label: "Additive / Co-catalyst", defaultUnit: "equiv", defaultLoading: "0.5" },
+  { value: "solvent", label: "Solvent (Volume from Conc.)", defaultUnit: "vol", defaultLoading: "" },
+];
+
+const SUBSTRATE_ROLES = [
+  { value: "limiting_substrate", label: "Limiting Substrate (1.0 equiv)", defaultUnit: "equiv", defaultLoading: "1.0" },
+  { value: "reactant_partner", label: "Reactant / Coupling Partner", defaultUnit: "equiv", defaultLoading: "1.5" },
+  { value: "third_component", label: "3rd Component / Radical Trap", defaultUnit: "equiv", defaultLoading: "2.0" },
+  { value: "metal_precursor", label: "Fixed Metal Precursor / Co-cat.", defaultUnit: "mol%", defaultLoading: "5.0" },
+  { value: "additive_fixed", label: "Fixed Additive / Oxidant", defaultUnit: "equiv", defaultLoading: "1.0" },
+  { value: "internal_standard", label: "Internal Standard", defaultUnit: "equiv", defaultLoading: "0.25" },
+];
+
+const NUMERICAL_CONDITION_PRESETS = {
+  temperature_c: {
+    label: "Temperature (°C)",
+    name: "temperature_c",
+    unit: "°C",
+    values: [40, 60, 80, 100],
+  },
+  time_h: {
+    label: "Reaction Time (h)",
+    name: "time_h",
+    unit: "h",
+    values: [6, 12, 18, 24],
+  },
+  concentration_m: {
+    label: "Concentration (M → Auto Solvent Vol)",
+    name: "concentration_m",
+    unit: "M",
+    values: [0.05, 0.10, 0.20],
+  },
+  solvent_volume_ul: {
+    label: "Direct Solvent Volume (µL)",
+    name: "solvent_volume_ul",
+    unit: "µL",
+    values: [250, 500, 1000],
+  },
+  catalyst_mol_pct: {
+    label: "Catalyst Loading (mol%)",
+    name: "catalyst_mol_pct",
+    unit: "mol%",
+    values: [2.5, 5.0, 10.0],
+  },
+  ligand_mol_pct: {
+    label: "Ligand Loading (mol%)",
+    name: "ligand_mol_pct",
+    unit: "mol%",
+    values: [5.0, 10.0, 15.0],
+  },
+  base_equiv: {
+    label: "Base Equivalents (equiv)",
+    name: "base_equiv",
+    unit: "equiv",
+    values: [1.0, 1.5, 2.0, 3.0],
+  },
+  reagent_equiv: {
+    label: "Partner / Reagent Equivalents (equiv)",
+    name: "reagent_equiv",
+    unit: "equiv",
+    values: [1.0, 1.5, 2.0],
+  },
+  wavelength_nm: {
+    label: "LED Wavelength (nm)",
+    name: "wavelength_nm",
+    unit: "nm",
+    values: [390, 427, 456, 525],
+  },
+  light_intensity_pct: {
+    label: "Light Intensity (%)",
+    name: "light_intensity_pct",
+    unit: "%",
+    values: [25, 50, 100],
+  },
+  current_ma: {
+    label: "Electrochemical Current (mA)",
+    name: "current_ma",
+    unit: "mA",
+    values: [2.0, 5.0, 10.0],
+  },
+  stir_rpm: {
+    label: "Stirring Rate (rpm)",
+    name: "stir_rpm",
+    unit: "rpm",
+    values: [400, 700, 1000],
+  },
+};
+
 const REAGENT_PRESETS = {
   common_solvents: {
     THF: "C1CCOC1",
+    MTBE: "COC(C)(C)C",
+    CPME: "COC1CCCC1",
     "1,4-Dioxane": "O1CCOCC1",
     Toluene: "Cc1ccccc1",
+    PhCF3: "FC(F)(F)c1ccccc1",
     MeCN: "CC#N",
     DMF: "CN(C)C=O",
     DMSO: "CS(=O)C",
@@ -26,14 +123,17 @@ const REAGENT_PRESETS = {
     "t-AmOH": "CCC(C)(C)O",
   },
   common_bases: {
-    Et3N: "CCN(CC)CC",
-    DIPEA: "CCN(C(C)C)C(C)C",
-    DBU: "N1=C2CCCCN2CCC1",
-    BTMG: "CN(C)C(=NC(C)(C)C)N(C)C",
-    K2CO3: "C(=O)([O-])[O-].[K+].[K+]",
     Cs2CO3: "C(=O)([O-])[O-].[Cs+].[Cs+]",
-    KOtBu: "CC(C)(C)[O-].[K+]",
+    K2CO3: "C(=O)([O-])[O-].[K+].[K+]",
+    KOAc: "CC(=O)[O-].[K+]",
+    CsOAc: "CC(=O)[O-].[Cs+]",
     K3PO4: "[O-]P(=O)([O-])[O-].[K+].[K+].[K+]",
+    KOtBu: "CC(C)(C)[O-].[K+]",
+    BTMG: "CN(C)C(=NC(C)(C)C)N(C)C",
+    DBU: "N1=C2CCCCN2CCC1",
+    DIPEA: "CCN(C(C)C)C(C)C",
+    Et3N: "CCN(CC)CC",
+    DABCO: "C1CN2CCN1CC2",
   },
   phosphine_ligands: {
     BrettPhos: "COc1ccc(OC)c(c2ccccc2P(C2CCCCC2)C2CCCCC2)c1-c1c(C(C)C)cc(C(C)C)cc1C(C)C",
@@ -45,6 +145,12 @@ const REAGENT_PRESETS = {
     PPh3: "c1ccc(P(c2ccccc2)c2ccccc2)cc1",
     PCy3: "C1CCC(P(C2CCCCC2)C2CCCCC2)CC1",
   },
+  chiral_box_and_nhc_catalysts: {
+    "iPr-BiOx": "CC(C)[C@H]1COC(C2=N[C@@H](C(C)C)CO2)=N1",
+    "tBu-BOX": "CC(C)(C)[C@H]1COC(C([C@@H]2COC(=N2)C(C)(C)C)(C)C)=N1",
+    "Indane-Triazolium": "Fc1c(F)c(F)c(-n2c[n+]3c(n2)CO[C@H]2Cc4ccccc4[C@H]23)c(F)c1F",
+    "Chiral-Thiazolium-C7": "C[C@H](c1ccccc1)c1cccc([C@H](C)c2ccccc2)c1-[n+]1csc2c1CCCCC2",
+  },
   organic_photocatalysts: {
     "4CzIPN": "N#Cc1c(-n2c3ccccc3c3ccccc32)c(C#N)c(-n2c3ccccc3c3ccccc32)c(-n2c3ccccc3c3ccccc32)c1-n1c2ccccc2c2ccccc21",
     Eosin_Y: "O=C1OC2(c3ccccc31)c1cc(Br)c(O)c(Br)c1Oc1c(Br)c(O)c(Br)cc12",
@@ -55,14 +161,48 @@ const REAGENT_PRESETS = {
 
 const STARTER_TEMPLATES = {
   cn_cross_coupling: {
-    label: "C–N Cross-Coupling (Yield + Selectivity)",
+    label: "C–N Cross-Coupling (Stoichiometry + Conc. + Time + Temp)",
     name: "buchwald_hartwig_hte",
     plate_format: 24,
     batch_size: 12,
+    substrate_mmol: 0.10,
+    default_concentration_m: 0.10,
+    default_time_h: 18.0,
+    default_temperature_c: 80.0,
+    substrates: [
+      {
+        name: "4-Bromoanisole (1a)",
+        role: "limiting_substrate",
+        smiles: "COc1ccc(Br)cc1",
+        loading: "1.0",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
+      },
+      {
+        name: "Morpholine (2a)",
+        role: "reactant_partner",
+        smiles: "C1COCCN1",
+        loading: "1.2",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
+      },
+      {
+        name: "Pd(OAc)2 Precursor",
+        role: "metal_precursor",
+        smiles: "CC(=O)O.CC(=O)O.[Pd]",
+        loading: "2.5",
+        loading_unit: "mol%",
+        stock_molarity_m: "",
+      },
+    ],
     parameters: [
       {
         name: "ligand",
         kind: "chemical",
+        role: "ligand",
+        loading: "5.0",
+        loading_unit: "mol%",
+        stock_molarity_m: "",
         items: [
           { name: "BrettPhos", smiles: REAGENT_PRESETS.phosphine_ligands.BrettPhos },
           { name: "XPhos", smiles: REAGENT_PRESETS.phosphine_ligands.XPhos },
@@ -74,27 +214,48 @@ const STARTER_TEMPLATES = {
       {
         name: "base",
         kind: "chemical",
+        role: "base",
+        loading: "1.5",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
         items: [
           { name: "BTMG", smiles: REAGENT_PRESETS.common_bases.BTMG },
           { name: "DBU", smiles: REAGENT_PRESETS.common_bases.DBU },
           { name: "KOtBu", smiles: REAGENT_PRESETS.common_bases.KOtBu },
+          { name: "Cs2CO3", smiles: REAGENT_PRESETS.common_bases.Cs2CO3 },
         ],
       },
       {
         name: "solvent",
         kind: "chemical",
+        role: "solvent",
+        loading: "",
+        loading_unit: "vol",
+        stock_molarity_m: "",
         items: [
           { name: "1,4-Dioxane", smiles: "O1CCOCC1" },
           { name: "Toluene", smiles: "Cc1ccccc1" },
           { name: "t-AmOH", smiles: "CCC(C)(C)O" },
-          { name: "DMF", smiles: "CN(C)C=O" },
+          { name: "THF", smiles: "C1CCOC1" },
         ],
       },
       {
         name: "temperature_c",
         kind: "numerical",
         unit: "°C",
-        values: [60, 80, 100, 120],
+        values: [60, 80, 100],
+      },
+      {
+        name: "time_h",
+        kind: "numerical",
+        unit: "h",
+        values: [6, 16, 24],
+      },
+      {
+        name: "concentration_m",
+        kind: "numerical",
+        unit: "M",
+        values: [0.05, 0.10, 0.20],
       },
     ],
     objectives: [
@@ -102,15 +263,141 @@ const STARTER_TEMPLATES = {
       { name: "selectivity_pct", direction: "maximize", low: 0, high: 100, target_threshold: 95 },
     ],
   },
+  asymmetric_catalysis: {
+    label: "Asymmetric Catalysis (Yield + % ee, Multi-Component)",
+    name: "asymmetric_catalysis_opt",
+    plate_format: 24,
+    batch_size: 12,
+    substrate_mmol: 0.10,
+    default_concentration_m: 0.10,
+    default_time_h: 18.0,
+    default_temperature_c: 60.0,
+    substrates: [
+      {
+        name: "Benzaldehyde (1a)",
+        role: "limiting_substrate",
+        smiles: "O=Cc1ccccc1",
+        loading: "1.0",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
+      },
+      {
+        name: "Styrene (2a)",
+        role: "reactant_partner",
+        smiles: "C=Cc1ccccc1",
+        loading: "1.5",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
+      },
+      {
+        name: "Ethyl bromodifluoroacetate (3a)",
+        role: "third_component",
+        smiles: "CCOC(=O)C(F)(F)Br",
+        loading: "2.0",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
+      },
+    ],
+    parameters: [
+      {
+        name: "chiral_catalyst",
+        kind: "chemical",
+        role: "catalyst",
+        loading: "5.0, 10.0",
+        loading_unit: "mol%",
+        stock_molarity_m: "",
+        items: Object.entries(REAGENT_PRESETS.chiral_box_and_nhc_catalysts).map(([name, smiles]) => ({
+          name,
+          smiles,
+        })),
+      },
+      {
+        name: "base",
+        kind: "chemical",
+        role: "base",
+        loading: "1.5",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
+        items: [
+          { name: "Cs2CO3", smiles: REAGENT_PRESETS.common_bases.Cs2CO3 },
+          { name: "K2CO3", smiles: REAGENT_PRESETS.common_bases.K2CO3 },
+          { name: "KOAc", smiles: REAGENT_PRESETS.common_bases.KOAc },
+          { name: "DBU", smiles: REAGENT_PRESETS.common_bases.DBU },
+        ],
+      },
+      {
+        name: "solvent",
+        kind: "chemical",
+        role: "solvent",
+        loading: "",
+        loading_unit: "vol",
+        stock_molarity_m: "",
+        items: [
+          { name: "MTBE", smiles: "COC(C)(C)C" },
+          { name: "CPME", smiles: "COC1CCCC1" },
+          { name: "Toluene", smiles: "Cc1ccccc1" },
+          { name: "THF", smiles: "C1CCOC1" },
+        ],
+      },
+      {
+        name: "temperature_c",
+        kind: "numerical",
+        unit: "°C",
+        values: [40, 60, 70],
+      },
+      {
+        name: "time_h",
+        kind: "numerical",
+        unit: "h",
+        values: [18, 24, 30],
+      },
+      {
+        name: "concentration_m",
+        kind: "numerical",
+        unit: "M",
+        values: [0.05, 0.10, 0.20],
+      },
+    ],
+    objectives: [
+      { name: "yield_pct", direction: "maximize", low: 0, high: 100, target_threshold: 80 },
+      { name: "ee_pct", direction: "maximize", low: 0, high: 100, target_threshold: 94 },
+    ],
+  },
   photoredox_screen: {
     label: "Photoredox Catalysis HTE Screen",
     name: "photoredox_discovery",
     plate_format: 24,
     batch_size: 12,
+    substrate_mmol: 0.05,
+    default_concentration_m: 0.10,
+    default_time_h: 16.0,
+    default_temperature_c: 25.0,
+    substrates: [
+      {
+        name: "Limiting Substrate (1a)",
+        role: "limiting_substrate",
+        smiles: "O=C(O)C1CCN(C(=O)OC(C)(C)C)CC1",
+        loading: "1.0",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
+      },
+      {
+        name: "Radical Acceptor (2a)",
+        role: "reactant_partner",
+        smiles: "C=CC(=O)OCC",
+        loading: "1.5",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
+      },
+    ],
     parameters: [
       {
         name: "photocatalyst",
         kind: "chemical",
+        role: "photocatalyst",
+        loading: "2.0",
+        loading_unit: "mol%",
+        stock_molarity_m: "",
         items: Object.entries(REAGENT_PRESETS.organic_photocatalysts).map(([name, smiles]) => ({
           name,
           smiles,
@@ -119,6 +406,10 @@ const STARTER_TEMPLATES = {
       {
         name: "base",
         kind: "chemical",
+        role: "base",
+        loading: "1.5",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
         items: [
           { name: "DIPEA", smiles: "CCN(C(C)C)C(C)C" },
           { name: "DBU", smiles: "N1=C2CCCCN2CCC1" },
@@ -128,6 +419,10 @@ const STARTER_TEMPLATES = {
       {
         name: "solvent",
         kind: "chemical",
+        role: "solvent",
+        loading: "",
+        loading_unit: "vol",
+        stock_molarity_m: "",
         items: [
           { name: "MeCN", smiles: "CC#N" },
           { name: "DMSO", smiles: "CS(=O)C" },
@@ -140,6 +435,18 @@ const STARTER_TEMPLATES = {
         unit: "nm",
         values: [390, 427, 456],
       },
+      {
+        name: "time_h",
+        kind: "numerical",
+        unit: "h",
+        values: [6, 16, 24],
+      },
+      {
+        name: "concentration_m",
+        kind: "numerical",
+        unit: "M",
+        values: [0.05, 0.10, 0.20],
+      },
     ],
     objectives: [
       { name: "yield_pct", direction: "maximize", low: 0, high: 100, target_threshold: 85 },
@@ -150,10 +457,36 @@ const STARTER_TEMPLATES = {
     name: "my_reaction_campaign",
     plate_format: 24,
     batch_size: 12,
+    substrate_mmol: 0.10,
+    default_concentration_m: 0.10,
+    default_time_h: 18.0,
+    default_temperature_c: 60.0,
+    substrates: [
+      {
+        name: "Substrate 1 (Limiting)",
+        role: "limiting_substrate",
+        smiles: "O=Cc1ccccc1",
+        loading: "1.0",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
+      },
+      {
+        name: "Reactant 2",
+        role: "reactant_partner",
+        smiles: "C=Cc1ccccc1",
+        loading: "1.5",
+        loading_unit: "equiv",
+        stock_molarity_m: "",
+      },
+    ],
     parameters: [
       {
-        name: "catalyst_or_ligand",
+        name: "catalyst",
         kind: "chemical",
+        role: "catalyst",
+        loading: "5.0",
+        loading_unit: "mol%",
+        stock_molarity_m: "",
         items: [
           { name: "PPh3", smiles: "c1ccc(P(c2ccccc2)c2ccccc2)cc1" },
           { name: "PCy3", smiles: "C1CCC(P(C2CCCCC2)C2CCCCC2)CC1" },
@@ -162,6 +495,10 @@ const STARTER_TEMPLATES = {
       {
         name: "solvent",
         kind: "chemical",
+        role: "solvent",
+        loading: "",
+        loading_unit: "vol",
+        stock_molarity_m: "",
         items: [
           { name: "THF", smiles: "C1CCOC1" },
           { name: "Toluene", smiles: "Cc1ccccc1" },
@@ -172,7 +509,19 @@ const STARTER_TEMPLATES = {
         name: "temperature_c",
         kind: "numerical",
         unit: "°C",
-        values: [40, 70, 100],
+        values: [40, 60, 80],
+      },
+      {
+        name: "time_h",
+        kind: "numerical",
+        unit: "h",
+        values: [12, 24],
+      },
+      {
+        name: "concentration_m",
+        kind: "numerical",
+        unit: "M",
+        values: [0.05, 0.10, 0.20],
       },
     ],
     objectives: [
@@ -183,12 +532,14 @@ const STARTER_TEMPLATES = {
 
 // --- RDKit WASM Wrapper ---
 let RDKitModule = null;
+const mwCache = new Map();
 
 async function initRDKitEngine() {
   if (RDKitModule) return RDKitModule;
   if (typeof window.initRDKitModule === "function") {
     try {
       RDKitModule = await window.initRDKitModule();
+      mwCache.clear();
       return RDKitModule;
     } catch (e) {
       console.warn("RDKit WASM failed to initialize, falling back to SMILES k-mer descriptors:", e);
@@ -197,30 +548,330 @@ async function initRDKitEngine() {
   return null;
 }
 
+function getMolecularWeight(smiles) {
+  const s = (smiles || "").trim();
+  if (!s) return null;
+  if (mwCache.has(s)) return mwCache.get(s);
+  if (RDKitModule) {
+    let mol = null;
+    try {
+      mol = RDKitModule.get_mol(s);
+      if (mol && mol.is_valid()) {
+        const desc = JSON.parse(mol.get_descriptors());
+        const mw = Number.isFinite(desc.amw) ? Number(desc.amw) : null;
+        mol.delete();
+        if (mw !== null) mwCache.set(s, mw);
+        return mw;
+      }
+      if (mol) mol.delete();
+    } catch (_) {
+      if (mol) mol.delete();
+    }
+  }
+  return null;
+}
+
 function renderMoleculeSVG(smiles, width = 180, height = 115) {
   const s = (smiles || "").trim();
-  if (!s) return { valid: false, svg: "" };
+  if (!s) return { valid: false, svg: "", mw: null };
   if (RDKitModule) {
     let mol = null;
     try {
       mol = RDKitModule.get_mol(s);
       if (mol && mol.is_valid()) {
         const svg = mol.get_svg(width, height);
+        const desc = JSON.parse(mol.get_descriptors());
+        const mw = Number.isFinite(desc.amw) ? Number(desc.amw) : null;
+        if (mw !== null) mwCache.set(s, mw);
         mol.delete();
-        return { valid: true, svg };
+        return { valid: true, svg, mw };
       }
       if (mol) mol.delete();
-      return { valid: false, svg: "" };
+      return { valid: false, svg: "", mw: null };
     } catch (_) {
       if (mol) mol.delete();
-      return { valid: false, svg: "" };
+      return { valid: false, svg: "", mw: null };
     }
   }
-  // Fallback badge if WASM still loading
   return {
     valid: s.length > 0,
     svg: `<div style="font-family:monospace;font-size:11px;padding:8px;color:#334155;word-break:break-all">${s}</div>`,
+    mw: null,
   };
+}
+
+// --- Stoichiometry, Loading & Concentration -> Solvent Volume Helpers ---
+function parseNumericList(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => parseFloat(String(x).trim())).filter((v) => Number.isFinite(v) && v > 0);
+  }
+  if (raw === null || raw === undefined || String(raw).trim() === "") return [];
+  return String(raw)
+    .split(",")
+    .map((x) => parseFloat(x.trim()))
+    .filter((v) => Number.isFinite(v) && v > 0);
+}
+
+function slugLoadingColName(baseName, unit) {
+  const clean = String(baseName || "reagent")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "") || "reagent";
+  const suffix = unit === "mol%" ? "mol_pct" : "equiv";
+  return clean.endsWith(`_${suffix}`) ? clean : `${clean}_${suffix}`;
+}
+
+/**
+ * Returns the full list of optimization parameters, automatically expanding any
+ * chemical parameter or substrate whose `loading` has >=2 comma-separated numbers
+ * (e.g. "5.0, 10.0" mol% or "1.0, 1.5, 2.0" equiv) into an explicit numerical variable.
+ */
+function getEffectiveParameters(spec) {
+  const baseParams = (spec.parameters || []).map((p) => ({ ...p }));
+  const existingNames = new Set(baseParams.map((p) => String(p.name || "").trim()));
+  const autoLoadingParams = [];
+
+  for (const sub of spec.substrates || []) {
+    const vals = parseNumericList(sub.loading);
+    if (vals.length > 1) {
+      const unit = sub.loading_unit === "mol%" ? "mol%" : "equiv";
+      const colName = slugLoadingColName(sub.name, unit);
+      if (!existingNames.has(colName)) {
+        existingNames.add(colName);
+        autoLoadingParams.push({
+          name: colName,
+          kind: "numerical",
+          unit,
+          values: vals,
+          _autoFromSubstrate: sub.name,
+        });
+      }
+    }
+  }
+
+  for (const p of baseParams) {
+    if (p.kind === "chemical" && p.role !== "solvent") {
+      const vals = parseNumericList(p.loading);
+      if (vals.length > 1) {
+        const unit = p.loading_unit === "mol%" ? "mol%" : "equiv";
+        const colName = slugLoadingColName(p.name, unit);
+        if (!existingNames.has(colName)) {
+          existingNames.add(colName);
+          autoLoadingParams.push({
+            name: colName,
+            kind: "numerical",
+            unit,
+            values: vals,
+            _autoFromParam: p.name,
+          });
+        }
+      }
+    }
+  }
+
+  return baseParams.concat(autoLoadingParams);
+}
+
+function findConcentrationKey(row, effectiveParams) {
+  for (const p of effectiveParams) {
+    if (p.kind !== "numerical") continue;
+    const nm = String(p.name || "").toLowerCase();
+    const un = String(p.unit || "").trim();
+    if (
+      nm === "concentration_m" ||
+      nm === "conc_m" ||
+      nm.startsWith("concentration") ||
+      (un === "M" && nm.includes("conc"))
+    ) {
+      if (row[p.name] !== undefined && row[p.name] !== null) return p.name;
+    }
+  }
+  return null;
+}
+
+function findDirectSolventVolKey(row, effectiveParams) {
+  for (const p of effectiveParams) {
+    if (p.kind !== "numerical") continue;
+    const nm = String(p.name || "").toLowerCase();
+    const un = String(p.unit || "").trim().toLowerCase();
+    if (
+      nm === "solvent_volume_ul" ||
+      nm === "solvent_ul" ||
+      nm === "volume_ul" ||
+      nm === "solvent_volume_ml" ||
+      ((un === "µl" || un === "ul" || un === "ml") && (nm.includes("solv") || nm.includes("vol")))
+    ) {
+      if (row[p.name] !== undefined && row[p.name] !== null) return { key: p.name, unit: un };
+    }
+  }
+  return null;
+}
+
+function enrichWellWithStoichiometryAndVolumes(rawRow, spec) {
+  const row = { ...rawRow };
+  const effParams = getEffectiveParameters(spec);
+  const subMmol = Number(spec.substrate_mmol) > 0 ? Number(spec.substrate_mmol) : 0.10;
+  row.substrate_mmol = Number(subMmol.toFixed(4));
+
+  // Temperature (°C) & Reaction Time (h) baseline fallbacks if not already screened
+  const hasTemp = effParams.some((p) => p.kind === "numerical" && String(p.name).toLowerCase().startsWith("temp"));
+  if (!hasTemp && Number.isFinite(Number(spec.default_temperature_c))) {
+    row.temperature_c = Number(spec.default_temperature_c);
+  }
+  const hasTime = effParams.some(
+    (p) => p.kind === "numerical" && (String(p.name).toLowerCase().startsWith("time") || String(p.unit) === "h")
+  );
+  if (!hasTime && Number.isFinite(Number(spec.default_time_h))) {
+    row.time_h = Number(spec.default_time_h);
+  }
+
+  // Concentration (M) <-> Solvent Volume (µL & mL)
+  const directVol = findDirectSolventVolKey(row, effParams);
+  const concKey = findConcentrationKey(row, effParams);
+
+  let solventVolUl = null;
+  let concM = null;
+
+  if (directVol) {
+    const rawV = Number(row[directVol.key]);
+    solventVolUl = directVol.unit === "ml" ? rawV * 1000.0 : rawV;
+    concM = solventVolUl > 0 ? subMmol / (solventVolUl / 1000.0) : null;
+    if (concKey === null && concM !== null) {
+      row.concentration_m = Number(concM.toFixed(4));
+    }
+  } else {
+    concM = concKey ? Number(row[concKey]) : Number(spec.default_concentration_m) || 0.10;
+    if (!concKey) {
+      row.concentration_m = Number(concM.toFixed(4));
+    }
+    solventVolUl = concM > 0 ? (subMmol / concM) * 1000.0 : 0.0;
+  }
+
+  row.solvent_volume_uL = Number(solventVolUl.toFixed(1));
+  row.solvent_volume_mL = Number((solventVolUl / 1000.0).toFixed(3));
+
+  // Optional stock-solution liquid dispense volumes (µL) & makeup solvent (µL)
+  let totalStockUl = 0.0;
+  let anyStock = false;
+
+  for (const sub of spec.substrates || []) {
+    const stockM = parseFloat(sub.stock_molarity_m);
+    if (Number.isFinite(stockM) && stockM > 0) {
+      const unit = sub.loading_unit === "mol%" ? "mol%" : "equiv";
+      const colName = slugLoadingColName(sub.name, unit);
+      const loadVals = parseNumericList(sub.loading);
+      const loadVal = row[colName] !== undefined ? Number(row[colName]) : loadVals[0] || 1.0;
+      const eq = unit === "mol%" ? loadVal / 100.0 : loadVal;
+      const volUl = ((subMmol * eq) / stockM) * 1000.0;
+      const dispCol = `dispense_${String(sub.name).replace(/[^a-zA-Z0-9]+/g, "_")}_uL`;
+      row[dispCol] = Number(volUl.toFixed(1));
+      totalStockUl += volUl;
+      anyStock = true;
+    }
+  }
+
+  for (const p of spec.parameters || []) {
+    if (p.kind === "chemical" && p.role !== "solvent") {
+      const stockM = parseFloat(p.stock_molarity_m);
+      if (Number.isFinite(stockM) && stockM > 0) {
+        const unit = p.loading_unit === "mol%" ? "mol%" : "equiv";
+        const colName = slugLoadingColName(p.name, unit);
+        const loadVals = parseNumericList(p.loading);
+        const loadVal = row[colName] !== undefined ? Number(row[colName]) : loadVals[0] || 1.0;
+        const eq = unit === "mol%" ? loadVal / 100.0 : loadVal;
+        const volUl = ((subMmol * eq) / stockM) * 1000.0;
+        row[`dispense_${p.name}_uL`] = Number(volUl.toFixed(1));
+        totalStockUl += volUl;
+        anyStock = true;
+      }
+    }
+  }
+
+  if (anyStock) {
+    row.makeup_solvent_uL = Number(Math.max(0.0, solventVolUl - totalStockUl).toFixed(1));
+  }
+
+  return row;
+}
+
+/**
+ * Builds a complete per-component weighing/dispensing recipe for a single well.
+ */
+function computeWellRecipe(wellRow, spec) {
+  const subMmol = Number(wellRow.substrate_mmol || spec.substrate_mmol || 0.10);
+  const items = [];
+
+  for (const sub of spec.substrates || []) {
+    if (!sub.name?.trim() && !sub.smiles?.trim()) continue;
+    const unit = sub.loading_unit === "mol%" ? "mol%" : "equiv";
+    const colName = slugLoadingColName(sub.name, unit);
+    const loadVals = parseNumericList(sub.loading);
+    const loadVal = wellRow[colName] !== undefined ? Number(wellRow[colName]) : loadVals[0] || 1.0;
+    const eq = unit === "mol%" ? loadVal / 100.0 : loadVal;
+    const mmol = subMmol * eq;
+    const mw = getMolecularWeight(sub.smiles);
+    const mg = mw !== null ? mmol * mw : null;
+    const stockM = parseFloat(sub.stock_molarity_m);
+    const dispUl = Number.isFinite(stockM) && stockM > 0 ? (mmol / stockM) * 1000.0 : null;
+    items.push({
+      category: "Fixed Substrate / Reactant",
+      parameter: sub.role || "substrate",
+      reagent: sub.name || "Substrate",
+      smiles: sub.smiles || "",
+      loading: `${loadVal} ${unit}`,
+      mmol: Number(mmol.toFixed(4)),
+      mw: mw !== null ? Number(mw.toFixed(2)) : null,
+      mass_mg: mg !== null ? Number(mg.toFixed(2)) : null,
+      volume_uL: dispUl !== null ? Number(dispUl.toFixed(1)) : null,
+    });
+  }
+
+  for (const p of spec.parameters || []) {
+    if (p.kind !== "chemical") continue;
+    const chosenName = wellRow[p.name];
+    const found = (p.items || []).find((it) => it.name === chosenName);
+    const smi = found ? found.smiles : "";
+    if (p.role === "solvent") {
+      const volToUse =
+        wellRow.makeup_solvent_uL !== undefined ? wellRow.makeup_solvent_uL : wellRow.solvent_volume_uL;
+      items.push({
+        category: "Solvent",
+        parameter: p.name,
+        reagent: chosenName,
+        smiles: smi,
+        loading: `${wellRow.concentration_m ?? spec.default_concentration_m ?? 0.1} M`,
+        mmol: null,
+        mw: getMolecularWeight(smi) ? Number(getMolecularWeight(smi).toFixed(2)) : null,
+        mass_mg: null,
+        volume_uL: volToUse != null ? Number(Number(volToUse).toFixed(1)) : null,
+      });
+    } else {
+      const unit = p.loading_unit === "mol%" ? "mol%" : "equiv";
+      const colName = slugLoadingColName(p.name, unit);
+      const loadVals = parseNumericList(p.loading);
+      const loadVal = wellRow[colName] !== undefined ? Number(wellRow[colName]) : loadVals[0] || 1.0;
+      const eq = unit === "mol%" ? loadVal / 100.0 : loadVal;
+      const mmol = subMmol * eq;
+      const mw = getMolecularWeight(smi);
+      const mg = mw !== null ? mmol * mw : null;
+      const stockM = parseFloat(p.stock_molarity_m);
+      const dispUl = Number.isFinite(stockM) && stockM > 0 ? (mmol / stockM) * 1000.0 : null;
+      items.push({
+        category: `Screened (${p.role || "reagent"})`,
+        parameter: p.name,
+        reagent: chosenName,
+        smiles: smi,
+        loading: `${loadVal} ${unit}`,
+        mmol: Number(mmol.toFixed(4)),
+        mw: mw !== null ? Number(mw.toFixed(2)) : null,
+        mass_mg: mg !== null ? Number(mg.toFixed(2)) : null,
+        volume_uL: dispUl !== null ? Number(dispUl.toFixed(1)) : null,
+      });
+    }
+  }
+
+  return items;
 }
 
 const DESCRIPTOR_KEYS = [
@@ -255,6 +906,7 @@ function featurizeChemicalParameter(items) {
         const fpBitStr = mol.get_morgan_fp(JSON.stringify({ radius: 2, nBits: 128 }));
         rawFps.push(Array.from(fpBitStr, (ch) => (ch === "1" ? 1.0 : 0.0)));
         const descObj = JSON.parse(mol.get_descriptors());
+        if (Number.isFinite(descObj.amw)) mwCache.set(smi, Number(descObj.amw));
         rawDescs.push(DESCRIPTOR_KEYS.map((k) => (Number.isFinite(descObj[k]) ? Number(descObj[k]) : 0.0)));
         mol.delete();
       } catch (err) {
@@ -262,7 +914,6 @@ function featurizeChemicalParameter(items) {
         throw err;
       }
     } else {
-      // Fallback hashed SMILES 3-mer fingerprint + composition features
       const bits = new Array(64).fill(0);
       for (let i = 0; i < smi.length; i++) {
         const sub = smi.slice(i, i + 3);
@@ -280,7 +931,6 @@ function featurizeChemicalParameter(items) {
     }
   }
 
-  // Drop zero-variance fingerprint columns
   const fpCols = rawFps[0].length;
   const keptFpIdx = [];
   for (let j = 0; j < fpCols; j++) {
@@ -289,7 +939,6 @@ function featurizeChemicalParameter(items) {
   }
   if (keptFpIdx.length === 0) keptFpIdx.push(0);
 
-  // Min-max normalize physicochemical descriptors to [0, 1]
   const dCols = rawDescs[0].length;
   const normDescs = rawDescs.map((r) => r.slice());
   for (let j = 0; j < dCols; j++) {
@@ -319,12 +968,33 @@ function featurizeChemicalParameter(items) {
 }
 
 function buildReactionSpace(spec) {
+  // Also validate any substrate SMILES upfront if RDKit is loaded
+  for (const sub of spec.substrates || []) {
+    const smi = (sub.smiles || "").trim();
+    if (smi && RDKitModule) {
+      let mol = null;
+      try {
+        mol = RDKitModule.get_mol(smi);
+        if (!mol || !mol.is_valid()) {
+          throw new Error(`Invalid SMILES for substrate "${sub.name}": ${smi}`);
+        }
+        const desc = JSON.parse(mol.get_descriptors());
+        if (Number.isFinite(desc.amw)) mwCache.set(smi, Number(desc.amw));
+        mol.delete();
+      } catch (err) {
+        if (mol) mol.delete();
+        throw err;
+      }
+    }
+  }
+
+  const effectiveParameters = getEffectiveParameters(spec);
   const encoders = [];
   let totalFp = 0;
   let totalCont = 0;
   const paramSlices = {};
 
-  for (const p of spec.parameters) {
+  for (const p of effectiveParameters) {
     const pName = p.name.trim();
     if (p.kind === "chemical") {
       const validItems = (p.items || []).filter((it) => it.name?.trim() && it.smiles?.trim());
@@ -333,7 +1003,7 @@ function buildReactionSpace(spec) {
       paramSlices[pName] = { fpStart: totalFp, fpLen: enc.fpDim, contStart: totalCont, contLen: enc.contDim };
       totalFp += enc.fpDim;
       totalCont += enc.contDim;
-      encoders.push({ name: pName, kind: "chemical", choices: enc.choices, encode: enc.encode });
+      encoders.push({ name: pName, kind: "chemical", unit: p.unit || "", choices: enc.choices, encode: enc.encode });
     } else {
       const vals = (Array.isArray(p.values) ? p.values : String(p.values).split(","))
         .map((v) => parseFloat(String(v).trim()))
@@ -347,13 +1017,13 @@ function buildReactionSpace(spec) {
       encoders.push({
         name: pName,
         kind: "numerical",
+        unit: p.unit || "",
         choices: uniqueVals,
         encode: (val) => ({ fp: [], cont: [(Number(val) - mn) / span] }),
       });
     }
   }
 
-  // Enumerate Cartesian product (capped at 10,000 for browser speed)
   let totalCombos = 1;
   encoders.forEach((e) => (totalCombos *= e.choices.length));
 
@@ -392,7 +1062,8 @@ function buildReactionSpace(spec) {
     const fp = [];
     const cont = [];
     for (const enc of encoders) {
-      const part = enc.encode(row[enc.name]);
+      const rawVal = row[enc.name] !== undefined ? row[enc.name] : enc.choices[0];
+      const part = enc.encode(rawVal) || enc.encode(enc.choices[0]);
       for (let i = 0; i < part.fp.length; i++) fp.push(part.fp[i]);
       for (let i = 0; i < part.cont.length; i++) cont.push(part.cont[i]);
     }
@@ -404,6 +1075,7 @@ function buildReactionSpace(spec) {
     encoders.map((e) => (e.kind === "numerical" ? Number(row[e.name]).toFixed(4) : String(row[e.name]))).join("|");
 
   return {
+    effectiveParameters,
     encoders,
     paramSlices,
     totalCombos,
@@ -504,7 +1176,6 @@ function fitExactGP(trainFeats, rawTargets) {
   const stdY = Math.sqrt(varY / Math.max(n - 1, 1)) || 1.0;
   const yNorm = rawTargets.map((v) => (v - meanY) / stdY);
 
-  // Maximize Exact Log Marginal Likelihood across lengthscale & noise grid
   const lengthscales = [0.35, 0.7, 1.2, 2.0, 3.5];
   const noises = [0.005, 0.02, 0.08, 0.2];
 
@@ -542,7 +1213,6 @@ function fitExactGP(trainFeats, rawTargets) {
     }
   }
 
-  // Fallback with larger jitter if needed
   if (!bestState) {
     const ls = 1.0, noise = 0.25;
     const K = Array.from({ length: n }, (_, i) =>
@@ -576,7 +1246,6 @@ function fitExactGP(trainFeats, rawTargets) {
   };
 }
 
-// Standard Normal PDF & CDF for Analytic Expected Improvement
 function normPdf(z) {
   return Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
 }
@@ -664,7 +1333,6 @@ function proposeNextBatch(space, objectives, history, batchSize) {
     }));
   }
 
-  // Fit base GPs on real observations for accurate posterior mean/std display
   const obsFeats = history.map((r) => space.encodeRow(r));
   const baseGps = objectives.map((obj) => {
     const sign = obj.direction === "minimize" ? -1.0 : 1.0;
@@ -672,7 +1340,6 @@ function proposeNextBatch(space, objectives, history, batchSize) {
     return { obj, sign, gp: fitExactGP(obsFeats, yMax) };
   });
 
-  // Sequential Kriging Believer batch selection for q parallel HTE wells
   const q = Math.min(batchSize, availIndices.length);
   const workingFeats = obsFeats.slice();
   const workingYByObj = objectives.map((obj) => {
@@ -689,7 +1356,6 @@ function proposeNextBatch(space, objectives, history, batchSize) {
     if (objectives.length === 1) {
       scalarY = workingYByObj[0].slice();
     } else {
-      // ParEGO random augmented Chebyshev scalarization across batch steps to sweep Pareto front
       const rawW = objectives.map((_, m) => 0.15 + ((step * 0.6180339887 + m * 0.37) % 1.0));
       const wSum = rawW.reduce((a, b) => a + b, 0);
       const weights = rawW.map((w) => w / wSum);
@@ -729,7 +1395,6 @@ function proposeNextBatch(space, objectives, history, batchSize) {
     selectedAcq.push(bestEi);
     remaining.delete(bestIdx);
 
-    // Hallucinate posterior mean into working set so next well in plate explores elsewhere
     workingFeats.push(space.poolFeats[bestIdx]);
     if (objectives.length === 1) {
       workingYByObj[0].push(bestHallucinated);
@@ -753,7 +1418,7 @@ function proposeNextBatch(space, objectives, history, batchSize) {
   });
 }
 
-function formatPlateWells(rows, objectives, roundNum, plateFormat) {
+function formatPlateWells(rows, objectives, roundNum, plateFormat, spec = null) {
   const { rows: nRows, cols: nCols } = PLATE_DIMS[plateFormat] || PLATE_DIMS[24];
   return rows.map((r, idx) => {
     const plateNum = Math.floor(idx / plateFormat) + 1;
@@ -762,7 +1427,7 @@ function formatPlateWells(rows, objectives, roundNum, plateFormat) {
     const cNum = (local % nCols) + 1;
     const rLet = String.fromCharCode(65 + rIdx);
     const wellId = `${rLet}${String(cNum).padStart(2, "0")}`;
-    const out = {
+    let out = {
       round: roundNum,
       plate_number: plateNum,
       well_id: wellId,
@@ -770,6 +1435,9 @@ function formatPlateWells(rows, objectives, roundNum, plateFormat) {
       column: cNum,
       ...r,
     };
+    if (spec) {
+      out = enrichWellWithStoichiometryAndVolumes(out, spec);
+    }
     objectives.forEach((o) => {
       if (!(o.name in out)) out[o.name] = null;
     });
@@ -801,7 +1469,6 @@ function computeCampaignAnalytics(space, spec, history) {
     return rec;
   });
 
-  // Check convergence
   const withThresh = objectives.filter((o) => o.target_threshold !== null && o.target_threshold !== "" && o.target_threshold !== undefined);
   const isConverged =
     withThresh.length > 0 &&
@@ -813,7 +1480,6 @@ function computeCampaignAnalytics(space, spec, history) {
       )
     );
 
-  // Best experiments ranking
   const scored = history.map((r) => ({ ...r }));
   if (objectives.length === 1) {
     const o = objectives[0];
@@ -831,7 +1497,6 @@ function computeCampaignAnalytics(space, spec, history) {
     scored.sort((a, b) => b.composite_score - a.composite_score);
   }
 
-  // Non-dominated Pareto front
   const paretoFront = history.filter((cand, i) => {
     return !history.some((other, j) => {
       if (i === j) return false;
@@ -847,7 +1512,6 @@ function computeCampaignAnalytics(space, spec, history) {
     });
   });
 
-  // GP Permutation Importance per reaction parameter
   let importance = [];
   if (history.length >= 4) {
     const firstObj = objectives[0];
@@ -857,10 +1521,10 @@ function computeCampaignAnalytics(space, spec, history) {
     const gp = fitExactGP(obsFeats, y);
     const basePreds = obsFeats.map((f) => gp.predictSingle(f).mean);
 
-    const rawImp = spec.parameters.map((p) => {
+    const effParams = space.effectiveParameters || spec.parameters;
+    const rawImp = effParams.map((p) => {
       let diffSq = 0;
       for (let i = 0; i < history.length; i++) {
-        // Permute parameter p across observed rows
         const permRow = { ...history[i], [p.name]: history[(i + 1) % history.length][p.name] };
         const pPred = gp.predictSingle(space.encodeRow(permRow)).mean;
         diffSq += (basePreds[i] - pPred) ** 2;
@@ -884,10 +1548,19 @@ function computeCampaignAnalytics(space, spec, history) {
 
 window.RxnOptEngine = {
   PLATE_DIMS,
+  CHEMICAL_ROLES,
+  SUBSTRATE_ROLES,
+  NUMERICAL_CONDITION_PRESETS,
   REAGENT_PRESETS,
   STARTER_TEMPLATES,
   initRDKitEngine,
+  getMolecularWeight,
   renderMoleculeSVG,
+  parseNumericList,
+  slugLoadingColName,
+  getEffectiveParameters,
+  enrichWellWithStoichiometryAndVolumes,
+  computeWellRecipe,
   buildReactionSpace,
   proposeNextBatch,
   formatPlateWells,

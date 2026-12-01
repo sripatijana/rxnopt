@@ -83,9 +83,10 @@ def format_hte_plate(
     control_reaction: Mapping[str, object] | None = None,
     substrate_mmol: float | None = None,
     total_volume_ul: float | None = None,
+    default_concentration_m: float | None = None,
     stock_specs: Sequence[StockDispenseSpec] | None = None,
 ) -> pd.DataFrame:
-    """Assign HTE plate coordinates, optional control wells, dispense volumes, and blank target columns."""
+    """Assign HTE plate coordinates, optional control wells, solvent/dispense volumes, and blank target columns."""
     df = suggestions_df.copy().reset_index(drop=True)
     df["well_type"] = "optimization"
 
@@ -110,6 +111,44 @@ def format_hte_plate(
 
     plate_df = pd.concat([meta_df, df], axis=1)
 
+    # Compute per-well total solvent volume (µL & mL) if substrate_mmol and concentration are given
+    per_well_total_ul: np.ndarray | None = None
+    if total_volume_ul is not None:
+        per_well_total_ul = np.full(len(plate_df), float(total_volume_ul), dtype=np.float64)
+    elif substrate_mmol is not None:
+        conc_col = next(
+            (
+                c
+                for c in plate_df.columns
+                if str(c).lower() in ("concentration_m", "conc_m", "molarity_m")
+                or str(c).lower().startswith("concentration")
+            ),
+            None,
+        )
+        vol_col = next(
+            (
+                c
+                for c in plate_df.columns
+                if str(c).lower() in ("solvent_volume_ul", "solvent_ul", "volume_ul")
+            ),
+            None,
+        )
+        if vol_col is not None:
+            per_well_total_ul = plate_df[vol_col].to_numpy(dtype=np.float64)
+            plate_df["solvent_volume_uL"] = np.round(per_well_total_ul, 1)
+            plate_df["solvent_volume_mL"] = np.round(per_well_total_ul / 1000.0, 3)
+        elif conc_col is not None or default_concentration_m is not None:
+            conc_arr = (
+                plate_df[conc_col].to_numpy(dtype=np.float64)
+                if conc_col is not None
+                else np.full(len(plate_df), float(default_concentration_m), dtype=np.float64)
+            )
+            if conc_col is None:
+                plate_df["concentration_m"] = np.round(conc_arr, 4)
+            per_well_total_ul = (float(substrate_mmol) / conc_arr) * 1000.0
+            plate_df["solvent_volume_uL"] = np.round(per_well_total_ul, 1)
+            plate_df["solvent_volume_mL"] = np.round(per_well_total_ul / 1000.0, 3)
+
     # Compute optional stock-solution dispense volumes (µL)
     if substrate_mmol is not None and stock_specs:
         dispensed_sum = np.zeros(len(plate_df), dtype=np.float64)
@@ -127,11 +166,11 @@ def format_hte_plate(
             plate_df[col_name] = vol_ul
             dispensed_sum += vol_ul
 
-        if total_volume_ul is not None:
-            makeup = np.round(total_volume_ul - dispensed_sum, 2)
+        if per_well_total_ul is not None:
+            makeup = np.round(per_well_total_ul - dispensed_sum, 2)
             if np.any(makeup < -1e-6):
                 raise ValueError(
-                    "Calculated stock dispense volumes exceed total_volume_ul in >=1 well."
+                    "Calculated stock dispense volumes exceed total solvent volume in >=1 well."
                 )
             plate_df["dispense_makeup_solvent_uL"] = np.maximum(makeup, 0.0)
 
